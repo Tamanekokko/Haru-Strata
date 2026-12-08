@@ -634,10 +634,10 @@ index 000000000..2f9163a47
 +}  // namespace strata::haru
 diff --git a/engine/include/strata/haru/device_policy.hpp b/engine/include/strata/haru/device_policy.hpp
 new file mode 100644
-index 000000000..c9844c22e
+index 000000000..80e5622a3
 --- /dev/null
 +++ b/engine/include/strata/haru/device_policy.hpp
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,298 @@
 +// include/strata/haru/device_policy.hpp - Runtime GPU capability & multi-GPU topology policy (SM70..SM120+).
 +#pragma once
 +
@@ -888,14 +888,27 @@ index 000000000..c9844c22e
 +            out.peer_device = preferred_peer;
 +        }
 +    } else if (preferred_peer == -2 && out.gpus.size() >= 2) {
-+        // Auto: prefer a peer with P2P access first.
++        // Auto: prefer a peer with P2P access first; if none supports P2P, pick the other GPU with the
++        // largest free VRAM (>= 2 GiB) for host-staged cudaMemcpyPeerAsync layer-split.
 +        for (const auto& g : out.gpus) {
 +            if (g.device_id == out.main_device) continue;
++            if (g.free_vram < 2ULL * kGiB) continue;
 +            int can_p2p = 0;
 +            if (cudaDeviceCanAccessPeer(&can_p2p, out.main_device, g.device_id) == cudaSuccess && can_p2p) {
 +                out.peer_device = g.device_id;
 +                out.peer_p2p = true;
 +                break;
++            }
++        }
++        if (out.peer_device < 0) {
++            size_t best_peer_free = 2ULL * kGiB;
++            for (const auto& g : out.gpus) {
++                if (g.device_id == out.main_device) continue;
++                if (g.free_vram >= best_peer_free) {
++                    best_peer_free = g.free_vram;
++                    out.peer_device = g.device_id;
++                    out.peer_p2p = false;
++                }
 +            }
 +        }
 +    }
@@ -11415,7 +11428,7 @@ index 000000000..5237046d4
 +
 +}  // namespace strata::qwen35::hot_cache
 diff --git a/engine/src/qwen35/q36_engine.cu b/engine/src/qwen35/q36_engine.cu
-index 2318ee27c..ad8b08103 100644
+index 2318ee27c..f5aa1b536 100644
 --- a/engine/src/qwen35/q36_engine.cu
 +++ b/engine/src/qwen35/q36_engine.cu
 @@ -20,6 +20,7 @@
@@ -14144,7 +14157,7 @@ index 2318ee27c..ad8b08103 100644
      CK(cudaDeviceSynchronize());
      if (mtp_only)
          std::fprintf(stderr, "strata-q36: every main layer's routed experts in VRAM (%.2f GiB); the MTP block's: %d of "
-@@ -3201,111 +4670,583 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
+@@ -3201,111 +4670,592 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
  #endif
  }
  
@@ -14323,17 +14336,26 @@ index 2318ee27c..ad8b08103 100644
 -    while (i < n) {
 +    if (n_peer > 0) {
 +        int ok = 0;
-+        CK(cudaDeviceCanAccessPeer(&ok, dev, peer));
-+        if (!ok) {
-+            err = "device " + std::to_string(dev) + " cannot read device " + std::to_string(peer) + " over P2P";
-+            return false;
++        if (cudaDeviceCanAccessPeer(&ok, dev, peer) == cudaSuccess && ok) {
++            const cudaError_t pe = cudaDeviceEnablePeerAccess(peer, 0);
++            if (pe != cudaSuccess && pe != cudaErrorPeerAccessAlreadyEnabled) {
++                std::fprintf(stderr, "strata-q36: cudaDeviceEnablePeerAccess(%d->%d) unavailable (%s); falling back to host-staged cudaMemcpyPeerAsync\n",
++                             dev, peer, cudaGetErrorString(pe));
++            }
++            (void) cudaGetLastError();
++            int ok_rev = 0;
++            if (cudaDeviceCanAccessPeer(&ok_rev, peer, dev) == cudaSuccess && ok_rev) {
++                if (cudaSetDevice(peer) == cudaSuccess) {
++                    (void) cudaDeviceEnablePeerAccess(dev, 0);
++                    (void) cudaGetLastError();
++                    (void) cudaSetDevice(dev);
++                }
++            }
++        } else {
++            (void) cudaGetLastError();
++            std::fprintf(stderr, "strata-q36: GPU %d <-> GPU %d has no direct P2P; using host-staged cudaMemcpyPeerAsync for %d peer layer(s) (~15.8 KB/layer at T=1)\n",
++                         dev, peer, n_peer);
 +        }
-+        const cudaError_t pe = cudaDeviceEnablePeerAccess(peer, 0);
-+        if (pe != cudaSuccess && pe != cudaErrorPeerAccessAlreadyEnabled) {
-+            err = std::string("cudaDeviceEnablePeerAccess: ") + cudaGetErrorString(pe);
-+            return false;
-+        }
-+        (void) cudaGetLastError();
 +    }
 +    auto release_mmap = [](const uint8_t* ptr, size_t len) {
 +#if defined(__linux__)
@@ -14828,7 +14850,7 @@ index 2318ee27c..ad8b08103 100644
          if (ids[(size_t) i] != kImagePad) { put(i, p, p, p); ++p; ++i; continue; }
          if (k >= imgs.size()) return "the prompt has more images than the embeddings file";
          const Img& im = imgs[k++];
-@@ -3962,7 +5903,19 @@ int strata::qwen35::run(int argc, char** argv) {
+@@ -3962,7 +5912,19 @@ int strata::qwen35::run(int argc, char** argv) {
          else if (a == "--cpu-threads") cpu_threads = std::atoi(next().c_str());
          else if (a == "--expert-slots") expert_slots = std::atoi(next().c_str());
          else if (a == "--hybrid-rows") hybrid_rows = std::atoi(next().c_str());
@@ -14849,7 +14871,7 @@ index 2318ee27c..ad8b08103 100644
              // serve passes the config's args plus a few of its own: one this engine does not have is said and skipped
              // (with its value), not fatal
              const bool val = i + 1 < argc && std::string(argv[i + 1]).rfind("--", 0) != 0;
-@@ -4186,3 +6139,1321 @@ int strata::qwen35::run(int argc, char** argv) {
+@@ -4186,3 +6148,1329 @@ int strata::qwen35::run(int argc, char** argv) {
                   gen.size() / (ms_since(t1) / 1000.0));
      return 0;
  }
@@ -15094,13 +15116,21 @@ index 2318ee27c..ad8b08103 100644
 +        return nullptr;
 +    }
 +    int peer = env_int("STRATA_HARU_PEER_DEVICE", -2);
-+    if (peer == -2) {   // auto: the first other card this one reads over P2P
++    if (peer == -2) {   // auto: prefer P2P-capable peer GPU, else fall back to any other GPU (host-staged cudaMemcpyPeerAsync)
 +        peer = -1;
 +        for (int d = 0; d < n_dev; ++d) {
 +            int ok = 0;
 +            if (d != dev && cudaDeviceCanAccessPeer(&ok, dev, d) == cudaSuccess && ok) {
 +                peer = d;
 +                break;
++            }
++        }
++        if (peer < 0) {
++            for (int d = 0; d < n_dev; ++d) {
++                if (d != dev) {
++                    peer = d;
++                    break;
++                }
 +            }
 +        }
 +    }
