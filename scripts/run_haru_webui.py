@@ -326,9 +326,12 @@ def main() -> None:
     p.add_argument("--port", type=int, default=8998)
     p.add_argument("--language", default="ja")
     p.add_argument("--time-limit", type=int, default=7200)
-    p.add_argument("--network-profile", default="local")
-    p.add_argument("--playout-start-ms", type=float, default=160.0)
-    p.add_argument("--catchup-target-ms", type=float, default=110.0)
+    p.add_argument("--network-profile", default="local", choices=["local", "internet"])
+    p.add_argument("--webrtc", default="auto", choices=["auto", "on", "off"],
+                   help="WebRTC low-latency Opus transport via official haru.webrtc (auto enables when aiortc is installed)")
+    p.add_argument("--ice-servers-file", default=None, help="Optional JSON file of RTCIceServer entries for WebRTC")
+    p.add_argument("--playout-start-ms", type=float, default=133.3)
+    p.add_argument("--catchup-target-ms", type=float, default=60.0)
     args = p.parse_args()
 
     if args.haru_pkg:
@@ -342,7 +345,7 @@ def main() -> None:
         lm_head_int8=args.lm_head_int8, host_topk=args.host_topk, reserve_gib=args.reserve_gib,
         frame_cls=Frame,
     )
-    # Issue #28: filter optional ServerOptions kwargs by signature so both official
+    # Filter optional ServerOptions kwargs by signature so both official
     # higurashi-ai/Haru v0.2.0 and extended local builds work cleanly without TypeError.
     raw_opts = {
         "default_language": args.language,
@@ -350,7 +353,8 @@ def main() -> None:
         "network_profile": args.network_profile,
         "playout_start_ms": args.playout_start_ms,
         "catchup_target_ms": args.catchup_target_ms,
-        "webrtc": "off",
+        "webrtc": args.webrtc,
+        "ice_servers_file": args.ice_servers_file,
     }
     valid_params = set(inspect.signature(ServerOptions).parameters.keys())
     opts = ServerOptions(**{k: v for k, v in raw_opts.items() if k in valid_params})
