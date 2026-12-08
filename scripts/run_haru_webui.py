@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Official Haru React WebUI served over zero-PyTorch C++/CUDA libstrata_haru_standalone.so."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import ctypes
+import dataclasses
+import inspect
+import json
+import logging
+import os
+import sys
+import types
+from concurrent.futures import ThreadPoolExecutor
+from importlib import resources
+from pathlib import Path
+
+import numpy as np
+from aiohttp import web
+
+
+def _default_lib_path() -> str:
+    env_lib = os.environ.get("STRATA_HARU_LIB")
+    if env_lib:
+        return env_lib
+    repo_root = Path(__file__).resolve().parent.parent
+    for rel in (
+        "Strata/build/libstrata_haru_standalone.so",
+        "build/libstrata_haru_standalone.so",
+        "engine/build/libstrata_haru_standalone.so",
+    ):
+        p = repo_root / rel
+        if p.is_file():
+            return str(p)
+    return str(repo_root / "Strata/build/libstrata_haru_standalone.so")
+
+
+def _install_zero_torch_shims() -> None:
+    """Keep official haru.server / haru.audio / haru.playout without ever importing torch."""
+    mod_session = types.ModuleType("haru.session")
+
+    @dataclasses.dataclass
+    class Frame:
+        audio: np.ndarray
+        token: int
+        text: str
+        index: int
+        seconds: float
+        done: bool = False
+
+    class DuplexConfig:
+        pass
+
+    class DuplexSession:
+        pass
+
+    mod_session.Frame = Frame
+    mod_session.DuplexConfig = DuplexConfig
+    mod_session.DuplexSession = DuplexSession
+    sys.modules["haru.session"] = mod_session
+
+    mod_models = types.ModuleType("haru.models")
+    mod_models.__path__ = []
+    mod_models.HaruModel = object
+    mod_models.load_model = None
+    mod_loaders = types.ModuleType("haru.models.loaders")
+    mod_loaders.DEFAULT_REPO = "higurashi-ai/Haru-4B"
+    sys.modules["haru.models"] = mod_models
+    sys.modules["haru.models.loaders"] = mod_loaders
+
+    mod_prompt = types.ModuleType("haru.prompt")
+
+    def card_templates():
+        path = resources.files("haru") / "assets" / "card_templates.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    mod_prompt.card_templates = card_templates
+    sys.modules["haru.prompt"] = mod_prompt
+
+
+def _init_haru_imports():
+    _install_zero_torch_shims()
+    from haru.backends import SessionSettings  # noqa: E402
+    from haru.server import DemoServer, ServerOptions  # noqa: E402
+    from haru.session import Frame  # noqa: E402
+
+    assert "torch" not in sys.modules, "PyTorch must not be imported!"
+    return SessionSettings, DemoServer, ServerOptions, Frame
+
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s", datefmt="%H:%M:%S")
+logger = logging.getLogger("haru.oss_webui")
+
+FRAME_SAMPLES = 3200
+
+
+class _StandaloneLib:
+    def __init__(self, path: str):
+        lib = ctypes.CDLL(path)
+        lib.strata_haru_standalone_create.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double,
+            ctypes.c_char_p, ctypes.c_int,
+        ]
+        lib.strata_haru_standalone_create.restype = ctypes.c_void_p
+
+        lib.strata_haru_standalone_destroy.argtypes = [ctypes.c_void_p]
+        lib.strata_haru_standalone_destroy.restype = None
+
+        lib.strata_haru_standalone_start.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_float), ctypes.c_int,
+            ctypes.c_int, ctypes.c_int64, ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_float,
+            ctypes.POINTER(ctypes.c_float), ctypes.c_char_p, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_double),
+            ctypes.c_char_p, ctypes.c_int,
+        ]
+        lib.strata_haru_standalone_start.restype = ctypes.c_int
+
+        lib.strata_haru_standalone_step.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_float), ctypes.c_char_p, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_double),
+            ctypes.c_char_p, ctypes.c_int,
+        ]
+        lib.strata_haru_standalone_step.restype = ctypes.c_int
+        self.lib = lib
+
+
+class StrataStandaloneConversation:
+    def __init__(self, backend: "StrataStandaloneBackend", settings, frame_cls):
+        self._backend = backend
+        self._settings = settings
+        self._frame_cls = frame_cls
+        self._index = 0
+        self._gen = 0
+        self._closed = False
+
+    def _start_sync(self):
+        # Issue #42: guard against orphaned start tasks after browser reload / cancel.
+        if self._closed or self._backend._handle is None:
+            return self._frame_cls(
+                audio=np.zeros(FRAME_SAMPLES, dtype=np.float32),
+                token=0,
+                text="",
+                index=0,
+                seconds=0.0,
+                done=True,
+            )
+        self._backend._active_gen += 1
+        self._gen = self._backend._active_gen
+        s = self._settings
+        ref = None
+        ref_len = 0
+        if s.reference is not None and len(s.reference) > 0:
+            ref = np.ascontiguousarray(s.reference, dtype=np.float32).reshape(-1)
+            ref_len = len(ref)
+        ref_ptr = ref.ctypes.data_as(ctypes.POINTER(ctypes.c_float)) if ref is not None else ctypes.POINTER(ctypes.c_float)()
+        out_audio = np.zeros(FRAME_SAMPLES, dtype=np.float32)
+        out_text = ctypes.create_string_buffer(4096)
+        out_tok = ctypes.c_int(0)
+        out_done = ctypes.c_int(0)
+        out_sec = ctypes.c_double(0.0)
+        err = ctypes.create_string_buffer(1024)
+        seed = (int(s.seed) & 0x7FFFFFFFFFFFFFFF) if s.seed is not None else -1
+        safe_prompt = (s.system_prompt or "").replace("\x00", "")
+        rc = self._backend._lib.lib.strata_haru_standalone_start(
+            self._backend._handle,
+            safe_prompt.encode("utf-8"),
+            ref_ptr, ref_len,
+            1 if s.speak_first else 0,
+            seed,
+            float(s.guidance_scale),
+            float(s.temperature),
+            int(s.top_k),
+            float(s.top_p),
+            out_audio.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            out_text, len(out_text),
+            ctypes.byref(out_tok), ctypes.byref(out_done), ctypes.byref(out_sec),
+            err, len(err),
+        )
+        if rc != 0:
+            raise RuntimeError(f"strata_haru_standalone_start failed: {err.value.decode('utf-8', 'replace')}")
+        self._index = 1
+        return self._frame_cls(
+            audio=out_audio,
+            token=int(out_tok.value),
+            text=out_text.value.decode("utf-8", "replace"),
+            index=0,
+            seconds=float(out_sec.value),
+            done=bool(out_done.value) or (self._index >= self._settings.max_frames),
+        )
+
+    def _step_sync(self, user_audio: np.ndarray):
+        if self._closed or self._gen != self._backend._active_gen:
+            return self._frame_cls(
+                audio=np.zeros(FRAME_SAMPLES, dtype=np.float32),
+                token=0,
+                text="",
+                index=self._index,
+                seconds=0.0,
+                done=True,
+            )
+        u = np.ascontiguousarray(user_audio, dtype=np.float32).reshape(-1)
+        if len(u) < FRAME_SAMPLES:
+            u = np.pad(u, (0, FRAME_SAMPLES - len(u)))
+        elif len(u) > FRAME_SAMPLES:
+            u = u[:FRAME_SAMPLES]
+        out_audio = np.zeros(FRAME_SAMPLES, dtype=np.float32)
+        out_text = ctypes.create_string_buffer(4096)
+        out_tok = ctypes.c_int(0)
+        out_done = ctypes.c_int(0)
+        out_sec = ctypes.c_double(0.0)
+        err = ctypes.create_string_buffer(1024)
+        rc = self._backend._lib.lib.strata_haru_standalone_step(
+            self._backend._handle,
+            u.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            out_audio.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            out_text, len(out_text),
+            ctypes.byref(out_tok), ctypes.byref(out_done), ctypes.byref(out_sec),
+            err, len(err),
+        )
+        if rc != 0:
+            raise RuntimeError(f"strata_haru_standalone_step failed: {err.value.decode('utf-8', 'replace')}")
+        idx = self._index
+        self._index += 1
+        return self._frame_cls(
+            audio=out_audio,
+            token=int(out_tok.value),
+            text=out_text.value.decode("utf-8", "replace"),
+            index=idx,
+            seconds=float(out_sec.value),
+            done=bool(out_done.value) or (self._index >= self._settings.max_frames),
+        )
+
+    async def start(self):
+        return await self._backend.run(self._start_sync)
+
+    async def step(self, user_audio: np.ndarray):
+        return await self._backend.run(self._step_sync, user_audio)
+
+    async def close(self) -> None:
+        self._closed = True
+
+
+class StrataStandaloneBackend:
+    def __init__(self, lib_path: str, model_dir: str, quant: str, device: int, peer: int,
+                 threads: int, context: int, lm_head_int8: bool, host_topk: int, reserve_gib: float,
+                 frame_cls):
+        self._lib_path = lib_path
+        self._model_dir = model_dir
+        self._quant = quant
+        self._device = device
+        self._peer = peer
+        self._threads = threads
+        self._context = context
+        self._lm_head_int8 = lm_head_int8
+        self._host_topk = host_topk
+        self._reserve_gib = reserve_gib
+        self._frame_cls = frame_cls
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="strata-haru")
+        self._lib: _StandaloneLib | None = None
+        self._handle: int | None = None
+        self._active_gen: int = 0
+
+    async def run(self, fn, *args):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._worker, fn, *args)
+
+    def _load_sync(self) -> None:
+        self._lib = _StandaloneLib(self._lib_path)
+        err = ctypes.create_string_buffer(1024)
+        handle = self._lib.lib.strata_haru_standalone_create(
+            self._model_dir.encode("utf-8"),
+            self._quant.encode("utf-8"),
+            self._device,
+            self._peer,
+            self._threads,
+            self._context,
+            1 if self._lm_head_int8 else 0,
+            self._host_topk,
+            float(self._reserve_gib),
+            err, len(err),
+        )
+        if not handle:
+            raise RuntimeError(f"strata_haru_standalone_create failed: {err.value.decode('utf-8', 'replace')}")
+        self._handle = handle
+
+    async def load(self) -> None:
+        await self.run(self._load_sync)
+
+    def ready(self) -> bool:
+        return self._handle is not None
+
+    def close_sync(self) -> None:
+        handle = self._handle
+        self._handle = None
+        if handle is not None and self._lib is not None:
+            try:
+                self._lib.lib.strata_haru_standalone_destroy(handle)
+            except Exception:
+                logger.exception("strata_haru_standalone_destroy failed")
+
+    async def open(self, settings) -> StrataStandaloneConversation:
+        return StrataStandaloneConversation(self, settings, self._frame_cls)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Official Haru React WebUI over zero-PyTorch libstrata_haru_standalone.so")
+    p.add_argument("--lib", default=_default_lib_path(), help="Path to libstrata_haru_standalone.so")
+    p.add_argument("--model-dir", default=os.environ.get("HARU_MODEL_DIR", ""),
+                   required=not bool(os.environ.get("HARU_MODEL_DIR")),
+                   help="Directory containing config.json, codec.safetensors, tokenizer.json, and <quant>/")
+    p.add_argument("--haru-pkg", default=os.environ.get("HARU_PKG_DIR", ""),
+                   help="Optional path to official Haru python package root (added to sys.path)")
+    p.add_argument("--quant", default="NVFP4")
+    p.add_argument("--device", type=int, default=0)
+    p.add_argument("--peer", type=int, default=-1)
+    p.add_argument("--threads", type=int, default=0)
+    p.add_argument("--context", type=int, default=32768)
+    p.add_argument("--lm-head-int8", action="store_true", default=True)
+    p.add_argument("--no-lm-head-int8", action="store_false", dest="lm_head_int8")
+    p.add_argument("--host-topk", type=int, default=0)
+    p.add_argument("--reserve-gib", type=float, default=0.5)
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8998)
+    p.add_argument("--language", default="ja")
+    p.add_argument("--time-limit", type=int, default=7200)
+    p.add_argument("--network-profile", default="local")
+    p.add_argument("--playout-start-ms", type=float, default=160.0)
+    p.add_argument("--catchup-target-ms", type=float, default=110.0)
+    args = p.parse_args()
+
+    if args.haru_pkg:
+        sys.path.insert(0, args.haru_pkg)
+
+    _, DemoServer, ServerOptions, Frame = _init_haru_imports()
+
+    backend = StrataStandaloneBackend(
+        lib_path=args.lib, model_dir=args.model_dir, quant=args.quant,
+        device=args.device, peer=args.peer, threads=args.threads, context=args.context,
+        lm_head_int8=args.lm_head_int8, host_topk=args.host_topk, reserve_gib=args.reserve_gib,
+        frame_cls=Frame,
+    )
+    # Issue #28: filter optional ServerOptions kwargs by signature so both official
+    # higurashi-ai/Haru v0.2.0 and extended local builds work cleanly without TypeError.
+    raw_opts = {
+        "default_language": args.language,
+        "time_limit_seconds": args.time_limit,
+        "network_profile": args.network_profile,
+        "playout_start_ms": args.playout_start_ms,
+        "catchup_target_ms": args.catchup_target_ms,
+        "webrtc": "off",
+    }
+    valid_params = set(inspect.signature(ServerOptions).parameters.keys())
+    opts = ServerOptions(**{k: v for k, v in raw_opts.items() if k in valid_params})
+    server = DemoServer(backend, opts)
+    app = server.build_app()
+
+    async def _on_cleanup(_app: web.Application) -> None:
+        # Issue #42: always serialize destroy on the worker thread and wait for active
+        # CUDA/GGUF calls to finish before process teardown (prevents UAF segfault).
+        try:
+            await asyncio.wait_for(backend.run(backend.close_sync), timeout=30.0)
+        except Exception:
+            logger.exception("backend cleanup interrupted")
+        finally:
+            backend._worker.shutdown(wait=True, cancel_futures=True)
+
+    app.on_cleanup.append(_on_cleanup)
+    logger.info("Serving official React WebUI (ZERO PyTorch GPU) on http://%s:%d", args.host, args.port)
+    web.run_app(app, host=args.host, port=args.port, print=None, shutdown_timeout=5.0)
+
+
+if __name__ == "__main__":
+    main()

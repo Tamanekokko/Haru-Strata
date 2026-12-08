@@ -1,0 +1,30 @@
+# Upstream checkout & build artifacts
+/Strata/
+/build/
+/build-*/
+*.so
+*.dylib
+*.dll
+*.o
+*.a
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Models & local audio
+*.gguf
+*.safetensors
+*.wav
+*.pcm
+/Haru/
+/Haru-122B-A10B-Preview-GGUF/
+
+# OS / Editor
+.DS_Store
+*.swp
+.vscode/
+.idea/
