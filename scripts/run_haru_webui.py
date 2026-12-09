@@ -388,8 +388,8 @@ def main() -> None:
     p.add_argument("--peer", type=int, default=-1)
     p.add_argument("--threads", type=int, default=0)
     p.add_argument("--context", type=int, default=32768)
-    p.add_argument("--lm-head-int8", action="store_true", default=True)
-    p.add_argument("--no-lm-head-int8", action="store_false", dest="lm_head_int8")
+    p.add_argument("--lm-head-int8", action=argparse.BooleanOptionalAction, default=True,
+                   help="Quantize lm_head to INT8 to save VRAM (default: enabled; use --no-lm-head-int8 for FP16)")
     p.add_argument("--host-topk", type=int, default=0)
     p.add_argument("--reserve-gib", type=float, default=0.5)
     p.add_argument("--host", default="127.0.0.1")
@@ -440,14 +440,17 @@ def main() -> None:
     app = server.build_app()
 
     async def _on_cleanup(_app: web.Application) -> None:
-        # Issue #42: always serialize destroy on the worker thread and wait for active
-        # CUDA/GGUF calls to finish before process teardown (prevents UAF segfault).
+        # Issue #42 / #67: always serialize destroy on the worker thread and wait for active
+        # CUDA/GGUF calls to finish before process teardown without dropping close_sync.
+        fut = backend._worker.submit(backend.close_sync)
         try:
-            await asyncio.wait_for(backend.run(backend.close_sync), timeout=30.0)
+            await asyncio.wait_for(asyncio.wrap_future(fut), timeout=30.0)
+        except asyncio.TimeoutError:
+            logger.warning("backend cleanup timed out after 30s; waiting for worker to finish close_sync")
         except Exception:
             logger.exception("backend cleanup interrupted")
         finally:
-            backend._worker.shutdown(wait=True, cancel_futures=True)
+            backend._worker.shutdown(wait=True, cancel_futures=False)
 
     app.on_cleanup.append(_on_cleanup)
     logger.info("Serving official React WebUI (ZERO PyTorch GPU) on http://%s:%d", args.host, args.port)

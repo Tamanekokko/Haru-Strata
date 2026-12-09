@@ -33,9 +33,25 @@ fi
 echo "[2/4] Applying patches/haru-strata.patch ..."
 if git -C "${STRATA_DIR}" apply --reverse --check "${PATCH_FILE}" 2>/dev/null; then
     echo "      Patch already applied; skipping."
-else
-    git -C "${STRATA_DIR}" apply --check "${PATCH_FILE}"
+elif git -C "${STRATA_DIR}" apply --check "${PATCH_FILE}" 2>/dev/null; then
     git -C "${STRATA_DIR}" apply --whitespace=nowarn "${PATCH_FILE}"
+else
+    if [[ -n "$(git -C "${STRATA_DIR}" status --porcelain)" ]]; then
+        if [[ "${HARU_FORCE_REAPPLY:-0}" == "1" ]]; then
+            echo "      Existing Strata tree has an older patch or local edits; resetting (HARU_FORCE_REAPPLY=1) ..."
+            git -C "${STRATA_DIR}" checkout -- .
+            git -C "${STRATA_DIR}" clean -fd
+            git -C "${STRATA_DIR}" apply --check "${PATCH_FILE}"
+            git -C "${STRATA_DIR}" apply --whitespace=nowarn "${PATCH_FILE}"
+        else
+            echo "ERROR: ${STRATA_DIR} has an older haru-strata.patch or uncommitted changes that conflict with the current patch." >&2
+            echo "       Re-run with HARU_FORCE_REAPPLY=1 ./scripts/apply_and_build.sh to reset ${STRATA_DIR} to ${BASE_COMMIT} and reapply cleanly." >&2
+            exit 1
+        fi
+    else
+        git -C "${STRATA_DIR}" apply --check "${PATCH_FILE}"
+        git -C "${STRATA_DIR}" apply --whitespace=nowarn "${PATCH_FILE}"
+    fi
 fi
 
 nvcc_release() {
@@ -96,11 +112,9 @@ if [[ -z "${CUDA_ARCHS:-}" ]]; then
     if [[ -n "${DETECTED}" ]]; then
         CUDA_ARCHS="${DETECTED}"
     elif (( CUDA_MAJOR >= 13 )); then
-        CUDA_ARCHS="80;86;89;90;120"
-    elif (( CUDA_MAJOR == 12 && CUDA_MINOR >= 9 )); then
-        CUDA_ARCHS="70;80;86;89;90;120"
+        CUDA_ARCHS="75;80;86;89;90;120"
     else
-        CUDA_ARCHS="70;80;86;89;90"
+        CUDA_ARCHS="75;80;86;89;90"
     fi
 fi
 
