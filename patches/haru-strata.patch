@@ -12161,7 +12161,7 @@ index 000000000..5237046d4
 +
 +}  // namespace strata::qwen35::hot_cache
 diff --git a/engine/src/qwen35/q36_engine.cu b/engine/src/qwen35/q36_engine.cu
-index 2318ee27c..eb39e6bf8 100644
+index 2318ee27c..e55add1aa 100644
 --- a/engine/src/qwen35/q36_engine.cu
 +++ b/engine/src/qwen35/q36_engine.cu
 @@ -20,6 +20,7 @@
@@ -13351,7 +13351,7 @@ index 2318ee27c..eb39e6bf8 100644
      }
      /// y [T][n_out] = W [n_out][n_in] (f32) x [T][n_in]: a decode batch on the warp-per-row kernel, a prompt chunk on
      /// cuBLAS's FP32 GEMM (the router and the GDN alpha / beta stay in FP32, as llama.cpp keeps them).
-@@ -1690,101 +2328,707 @@ struct Engine {
+@@ -1690,101 +2328,711 @@ struct Engine {
          if (T > kGemmT) k_to_f16<<<grid1((int64_t) n * T), kThreads, 0, st>>>(xin, x16, (int64_t) n * T);
          else quant(xin, n, T, q);
      }
@@ -13620,7 +13620,11 @@ index 2318ee27c..eb39e6bf8 100644
 -                    break;
 +
 +    void free_peer_stream_pf() {
-+        if (dev_peer < 0) return;
++        if (dev_peer < 0) {
++            p_stream_buf_stride = 0;
++            stream_pf_state = 0;
++            return;
++        }
 +        int cur_d = -1;
 +        if (cudaGetDevice(&cur_d) != cudaSuccess) cur_d = -1;
 +        if (cudaSetDevice(dev_peer) == cudaSuccess) {
@@ -14146,7 +14150,7 @@ index 2318ee27c..eb39e6bf8 100644
                  }
          }
      }
-@@ -1796,14 +3040,14 @@ struct Engine {
+@@ -1796,14 +3044,14 @@ struct Engine {
          xq_ready = false;
          prep(h, (int) m->g.n_embd, T, xq);
      }
@@ -14165,7 +14169,7 @@ index 2318ee27c..eb39e6bf8 100644
                  }
                  CK(cudaMemcpyAsync(vx_, x, (size_t) T * N * 4, cudaMemcpyDeviceToDevice, st));
                  k_add_rms<<<T, kThreads, 0, st>>>(vx_, y, L.post_norm, vh_, N, m->eps);
-@@ -1823,9 +3067,10 @@ struct Engine {
+@@ -1823,9 +3071,10 @@ struct Engine {
      bool shared_gu(const Layer& L, int T) {
          const int FS = (int) m->g.n_ff_shexp;
          const Mat &a = L.sh_gate, &b = L.sh_up;
@@ -14178,7 +14182,7 @@ index 2318ee27c..eb39e6bf8 100644
              return false;
          const int nb = a.n_in / 32;
          const dim3 grid((unsigned) (FS / 32));
-@@ -1846,7 +3091,7 @@ struct Engine {
+@@ -1846,7 +3095,7 @@ struct Engine {
          switch (T) { Q36_SH(1) Q36_SH(2) Q36_SH(3) Q36_SH(4) }
  #undef Q36_SH
          if (verify_k) {
@@ -14187,7 +14191,7 @@ index 2318ee27c..eb39e6bf8 100644
              if (!vq) CK(cudaMalloc(&vq, K::native_q8_1_bytes(m->g.n_embd, 1) * 8));
              float* vg = vbuf;
              float* vu = vbuf + (size_t) 8 * FS;
-@@ -1921,19 +3166,32 @@ struct Engine {
+@@ -1921,19 +3170,32 @@ struct Engine {
          const int Kp = (int) m->top_k;
          grouped_by_route = false;
          if (!fast_k || T > 8 || m->g.n_expert != 256 || Kp != 8) return false;
@@ -14229,7 +14233,7 @@ index 2318ee27c..eb39e6bf8 100644
              verify_cmp("route ids", (const float*) ids, (const float*) vid, (size_t) T * Kp, " T " + std::to_string(T));
              verify_cmp("route weights", ewts, vw, (size_t) T * Kp, " T " + std::to_string(T));
              group_verify(L, slot_of, T);
-@@ -1967,8 +3225,8 @@ struct Engine {
+@@ -1967,8 +3229,8 @@ struct Engine {
          const bool small = fast_k && T <= 8 && N <= 2048 && N % 256 == 0 && Kp <= 15;
          if (small && verify_k) {
              if (!vx_) {
@@ -14240,7 +14244,7 @@ index 2318ee27c..eb39e6bf8 100644
              }
              CK(cudaMemcpyAsync(vx_, x, (size_t) T * N * 4, cudaMemcpyDeviceToDevice, st));
              k_moe_out<<<T, kThreads, 0, st>>>(vx_, eparts, prow, ewts, Kp, shared, sgate, sgs, wn, vh_, N, m->eps);
-@@ -1988,6 +3246,12 @@ struct Engine {
+@@ -1988,6 +3250,12 @@ struct Engine {
          xq_ready = false;
          k_moe_out<<<T, kThreads, 0, st>>>(x, eparts, prow, ewts, Kp, shared, sgate, sgs, wn, hout, N, m->eps);
      }
@@ -14253,7 +14257,7 @@ index 2318ee27c..eb39e6bf8 100644
      /// y [T][n_out] = W x from x's q8_1 image, 8 columns per launch.
      void mmq(const Mat& w, const void* q, float* out, int T) {
          if (q8_small(w, q, out, T)) return;
-@@ -1999,14 +3263,13 @@ struct Engine {
+@@ -1999,14 +3267,13 @@ struct Engine {
          }
      }
  
@@ -14274,7 +14278,7 @@ index 2318ee27c..eb39e6bf8 100644
          const int C = (int) g.ssm_conv_channels;
          const int H = (int) g.n_head, HKV = (int) g.n_head_kv, HD = (int) g.head_dim;
          if (!L.attn) {
-@@ -2015,8 +3278,8 @@ struct Engine {
+@@ -2015,8 +3282,8 @@ struct Engine {
              float* al_b = verify ? v_alpha[li] : alpha;
              float* be_b = verify ? v_beta[li] : beta;
              prep_in(T);
@@ -14285,7 +14289,7 @@ index 2318ee27c..eb39e6bf8 100644
              if (T <= kGemmT) {
                  k_gdn_ab<<<dim3(rows8(2 * HV), T), kThreads, 0, st>>>(L.alpha, L.beta, h, L.dt, L.ssm_a, al_b, be_b, N,
                                                                        HV);
-@@ -2032,12 +3295,6 @@ struct Engine {
+@@ -2032,12 +3299,6 @@ struct Engine {
                                                                       gdn_y, HK, HV, 1, !verify, d_S_tab + li * n_sess,
                                                                       d_gslot, d_grow0, d_gcnt);
              } else {
@@ -14298,7 +14302,7 @@ index 2318ee27c..eb39e6bf8 100644
                  const int tiles = (fast_k && T > kGemmT && !verify) ? (T + kConvTile - 1) / kConvTile : 1;
                  k_conv_seq<<<dim3(C / 128, tiles), 128, 0, st>>>(conv[li], qkv_b, L.conv, hc_b, C, 2 * HK, m->eps, T, !verify);
                  if (T > kGemmT && !verify) {   // a prompt chunk: the column-split delta rule, then the norm
-@@ -2052,9 +3309,9 @@ struct Engine {
+@@ -2052,9 +3313,9 @@ struct Engine {
              mm(L.ssm_out, gdn_y, y, T);
          } else {
              prep_in(T);
@@ -14311,7 +14315,7 @@ index 2318ee27c..eb39e6bf8 100644
              RowSel rs;
              if (rows_mode) {
                  rs.cell = d_rcell;
-@@ -2063,19 +3320,32 @@ struct Engine {
+@@ -2063,19 +3324,32 @@ struct Engine {
                  rs.kc = d_kc_tab + li * n_sess;
                  rs.vc = d_vc_tab + li * n_sess;
              }
@@ -14351,7 +14355,7 @@ index 2318ee27c..eb39e6bf8 100644
                  k_to_f16<<<grid1((int64_t) T * H * HD), kThreads, 0, st>>>(q, q16, (int64_t) T * H * HD);
                  for (int t0 = 0; t0 < T; t0 += tq) {
                      const int nt = std::min(tq, T - t0);
-@@ -2108,55 +3378,112 @@ struct Engine {
+@@ -2108,55 +3382,112 @@ struct Engine {
                  }
                  k_gate_mul<<<grid1((int64_t) T * H * HD), kThreads, 0, st>>>(att, gate, (int64_t) T * H * HD);
              } else {
@@ -14489,7 +14493,7 @@ index 2318ee27c..eb39e6bf8 100644
                  k_route_scan<<<1, 32, 0, st>>>(rcnt, ne, rbounds, rcur, rmax);
                  k_route_scatter<<<grid1(n_ent), kThreads, 0, st>>>(ids, (int) n_ent, Kp, rcur, ent_dst, ent_tok, rinv);
                  CK(cudaMemcpyAsync(hpin + 10, rmax, 4, cudaMemcpyDeviceToHost, st));
-@@ -2170,8 +3497,6 @@ struct Engine {
+@@ -2170,8 +3501,6 @@ struct Engine {
              }
              const uint8_t* wbase = lhy(li) ? stream_take((int) li) : L.blobs;
              if (fz) {
@@ -14498,7 +14502,7 @@ index 2318ee27c..eb39e6bf8 100644
                  FQ::quantize_act_native(h, T, N, f_xq, st);
                  PF::group(ids, n_ent, Kp, ne, f_scr, f_slot, f_src, st);
                  const FQ::NativeGeom ng{L.L.gu_type, L.L.d_type, L.L.gu_row, L.L.d_row, L.L.up_off, L.L.down_off};
-@@ -2184,8 +3509,6 @@ struct Engine {
+@@ -2184,8 +3513,6 @@ struct Engine {
                  }
                  prow = f_slot;
              } else if (i8l) {
@@ -14507,7 +14511,7 @@ index 2318ee27c..eb39e6bf8 100644
                  group_entries(L, nullptr, T, wbase);
                  if (K::q36_i8_chunk_takes(n_ent, ne, i8_few)) {
                      K::native_expert_i8_quantize(h, T, N, i8x, st);
-@@ -2211,31 +3534,148 @@ struct Engine {
+@@ -2211,31 +3538,148 @@ struct Engine {
                  prow = rinv;
              }
              if (lhy(li)) stream_done();
@@ -14676,7 +14680,7 @@ index 2318ee27c..eb39e6bf8 100644
      }
  
      /// The main model over T rows (device `tok`, positions p0 .. p0 + T - 1, also at *pos0): hmain gets every row's
-@@ -2247,25 +3687,49 @@ struct Engine {
+@@ -2247,23 +3691,47 @@ struct Engine {
          if (main_hybrid && T > hybrid_t && use_pf) {
              std::vector<int> seq;
              for (size_t l = 0; l < m->layers.size(); ++l)
@@ -14709,8 +14713,6 @@ index 2318ee27c..eb39e6bf8 100644
 -    void head_rows(const float* hn, int n, float* lg, int32_t* pk) {
 -        const auto& g = m->g;
 -        mm(m->head, hn, lg, n);
--        k_argmax<<<dim3(kArgBlocks, n), kThreads, 0, st>>>(lg, (int) g.n_vocab, pk, amv, ami, false);
--        k_argmax<<<dim3(1, n), kThreads, 0, st>>>(lg, kArgBlocks, pk, amv, ami, true);
 +    /// Embeddings-in -> post-output_norm hidden states in `hmain` (`x` already holds `[T, N]` input embeddings).
 +    void forward_from_x(int T, int64_t p0, bool graph_mode) {
 +        const int N = (int) m->g.n_embd;
@@ -14735,12 +14737,10 @@ index 2318ee27c..eb39e6bf8 100644
 +    void head_rows(const float* hn, int n, float* lg, int32_t* pk) {
 +        const auto& g = m->g;
 +        mm(m->head, hn, lg, n);
-+        k_argmax<<<dim3(kArgBlocks, n), kThreads, 0, st>>>(lg, (int) g.n_vocab, pk, amv, ami, false);
-+        k_argmax<<<dim3(1, n), kThreads, 0, st>>>(lg, kArgBlocks, pk, amv, ami, true);
+         k_argmax<<<dim3(kArgBlocks, n), kThreads, 0, st>>>(lg, (int) g.n_vocab, pk, amv, ami, false);
+         k_argmax<<<dim3(1, n), kThreads, 0, st>>>(lg, kArgBlocks, pk, amv, ami, true);
      }
- 
-     /// The draft head: the MTP block's pick over the first `draft_n` rows of the output matrix only (the lowest token ids are
-@@ -2300,8 +3764,8 @@ struct Engine {
+@@ -2300,8 +3768,8 @@ struct Engine {
      void forward_mtp(int T, int64_t p0, const float* seeds, bool draft, bool graph_mode) {
          const auto& g = m->g;
          const int N = (int) g.n_embd;
@@ -14751,7 +14751,7 @@ index 2318ee27c..eb39e6bf8 100644
          if (map_on) k_put_rows<<<T, kThreads, 0, st>>>(y, d_img, d_map, N);
          k_rms_ld<<<T, kThreads, 0, st>>>(y, N, m->mtp_enorm, mtp_cat, 2 * N, N, m->eps);              // [e | ...]
          k_rms_ld<<<T, kThreads, 0, st>>>(seeds, N, m->mtp_hnorm, mtp_cat + N, 2 * N, N, m->eps);      // [... | h]
-@@ -2389,64 +3853,239 @@ struct Engine {
+@@ -2389,64 +3857,239 @@ struct Engine {
          const auto& g = m->g;
          const int N = (int) g.n_embd, Kp = (int) m->top_k;
          const int64_t n_ent = (int64_t) T * Kp;
@@ -15019,7 +15019,7 @@ index 2318ee27c..eb39e6bf8 100644
          hy_cpu_ms += ms_since(t0);
          CK(cudaMemcpyAsync(ecpu, cpu_out, (size_t) n_ent * N * 4, cudaMemcpyHostToDevice, st));
          CK(cudaMemcpyAsync(d_miss, h_miss, (size_t) n_ent * 4, cudaMemcpyHostToDevice, st));
-@@ -2457,58 +4096,89 @@ struct Engine {
+@@ -2457,58 +4100,89 @@ struct Engine {
  #endif
      }
  
@@ -15126,8 +15126,12 @@ index 2318ee27c..eb39e6bf8 100644
 +                }
 +                dirty[op.layer] = 1;
 +                ++hy_swaps;
-+            }
-+        }
+             }
+-            if (changed)
+-                CK(cudaMemcpyAsync(H.slot_of_d, H.slot_of.data(), (size_t) ne * 4, cudaMemcpyHostToDevice, st));
+-            for (double& v : H.score) v *= 0.5;
+         }
+-        CK(cudaStreamSynchronize(st));   // slot_of's host copy is pageable: the upload is done before it changes
 +        for (size_t li = 0; li < hy.size(); ++li) {
 +            if (!dirty[li]) continue;
 +            if (h_slot_of_stage) {
@@ -15138,12 +15142,8 @@ index 2318ee27c..eb39e6bf8 100644
 +            } else {
 +                CK(cudaMemcpyAsync(hy[li].slot_of_d, hy[li].slot_of.data(), (size_t) ne * sizeof(int32_t),
 +                                   cudaMemcpyHostToDevice, st));
-             }
--            if (changed)
--                CK(cudaMemcpyAsync(H.slot_of_d, H.slot_of.data(), (size_t) ne * 4, cudaMemcpyHostToDevice, st));
--            for (double& v : H.score) v *= 0.5;
-         }
--        CK(cudaStreamSynchronize(st));   // slot_of's host copy is pageable: the upload is done before it changes
++            }
++        }
 +        CK(cudaStreamSynchronize(st));
      }
  
@@ -15152,7 +15152,7 @@ index 2318ee27c..eb39e6bf8 100644
          CK(cudaDeviceSynchronize());
          CK(cudaFree(att_s));
          CK(cudaFree(att_p16));
-@@ -2518,28 +4188,53 @@ struct Engine {
+@@ -2518,28 +4192,53 @@ struct Engine {
          CK(cudaDeviceSynchronize());
      }
      void reset_graphs() {
@@ -15215,7 +15215,7 @@ index 2318ee27c..eb39e6bf8 100644
      }
  
      // ---- pictures (--vision).  A request with pictures hands the engine its rows (the encoder's, in prompt order), the
-@@ -2787,7 +4482,7 @@ struct Engine {
+@@ -2787,7 +4486,7 @@ struct Engine {
          rows_G = T;
          rows_deferred = true;
          run_graph_key(3000 + T, [&] {
@@ -15224,7 +15224,7 @@ index 2318ee27c..eb39e6bf8 100644
              k_rms_ld<<<T, kThreads, 0, st>>>(y, N, m->mtp_enorm, mtp_cat, 2 * N, N, m->eps);                 // [e | ...]
              k_rms_ld<<<T, kThreads, 0, st>>>(mtp_seed(), N, m->mtp_hnorm, mtp_cat + N, 2 * N, N, m->eps);   // [... | h]
              mm(m->eh_proj, mtp_cat, x, T);
-@@ -2819,7 +4514,8 @@ struct Engine {
+@@ -2819,7 +4518,8 @@ struct Engine {
          const Sess& a = sess[(size_t) src];
          Sess& b = sess[(size_t) dst];
          const size_t C = (size_t) g.ssm_conv_channels;
@@ -15234,7 +15234,7 @@ index 2318ee27c..eb39e6bf8 100644
          for (size_t l = 0; l < a.conv.size(); ++l) {
              if (a.conv[l]) {
                  CK(cudaMemcpyAsync(b.conv[l], a.conv[l], C * (g.ssm_d_conv - 1) * 4, cudaMemcpyDeviceToDevice, st));
-@@ -2827,10 +4523,10 @@ struct Engine {
+@@ -2827,10 +4527,10 @@ struct Engine {
                                     cudaMemcpyDeviceToDevice, st));
              }
              if (a.kc[l] && a.pos > 0) {
@@ -15249,7 +15249,7 @@ index 2318ee27c..eb39e6bf8 100644
              }
          }
          CK(cudaMemcpyAsync(b.hlast, a.hlast, (size_t) g.n_embd * 4, cudaMemcpyDeviceToDevice, st));
-@@ -3106,6 +4802,8 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
+@@ -3106,6 +4806,8 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
              return false;
          }
      }
@@ -15258,7 +15258,7 @@ index 2318ee27c..eb39e6bf8 100644
      size_t off = 0;
      const size_t T = (size_t) E.tmax, N = (size_t) g.n_embd, Kp = (size_t) m.top_k;
      auto alloc_vram = [&](void** p, size_t bytes, const char* what) -> bool {
-@@ -3168,11 +4866,14 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
+@@ -3168,11 +4870,14 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
      CK(cudaHostAlloc((void**) &E.h_h, T * N * 4, cudaHostAllocDefault));
      CK(cudaHostAlloc((void**) &E.cpu_out, T * Kp * N * 4, cudaHostAllocDefault));
      CK(cudaHostAlloc((void**) &E.h_ids, T * Kp * 4, cudaHostAllocDefault));
@@ -15274,7 +15274,7 @@ index 2318ee27c..eb39e6bf8 100644
      CK(cudaEventCreateWithFlags(&E.ev_route, cudaEventDisableTiming));
      if (staging) {
          CK(cudaStreamCreateWithFlags(&E.cst, cudaStreamNonBlocking));
-@@ -3185,7 +4886,9 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
+@@ -3185,7 +4890,9 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
              CK(cudaEventRecord(E.ev_used[b], E.st));
          }
      }
@@ -15284,7 +15284,7 @@ index 2318ee27c..eb39e6bf8 100644
      CK(cudaDeviceSynchronize());
      if (mtp_only)
          std::fprintf(stderr, "strata-q36: every main layer's routed experts in VRAM (%.2f GiB); the MTP block's: %d of "
-@@ -3201,6 +4904,542 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
+@@ -3201,6 +4908,542 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
  #endif
  }
  
@@ -15827,7 +15827,7 @@ index 2318ee27c..eb39e6bf8 100644
  // ------------------------------------------------------------------------------------------------ sampling
  using strata::qwen35::Sampling;
  
-@@ -3962,7 +6201,19 @@ int strata::qwen35::run(int argc, char** argv) {
+@@ -3962,7 +6205,19 @@ int strata::qwen35::run(int argc, char** argv) {
          else if (a == "--cpu-threads") cpu_threads = std::atoi(next().c_str());
          else if (a == "--expert-slots") expert_slots = std::atoi(next().c_str());
          else if (a == "--hybrid-rows") hybrid_rows = std::atoi(next().c_str());
@@ -15848,7 +15848,7 @@ index 2318ee27c..eb39e6bf8 100644
              // serve passes the config's args plus a few of its own: one this engine does not have is said and skipped
              // (with its value), not fatal
              const bool val = i + 1 < argc && std::string(argv[i + 1]).rfind("--", 0) != 0;
-@@ -4186,3 +6437,1460 @@ int strata::qwen35::run(int argc, char** argv) {
+@@ -4186,3 +6441,1459 @@ int strata::qwen35::run(int argc, char** argv) {
                   gen.size() / (ms_since(t1) / 1000.0));
      return 0;
  }
@@ -17242,7 +17242,6 @@ index 2318ee27c..eb39e6bf8 100644
 +
 +        auto fail_gate = [&](const std::string& msg) -> bool {
 +            err = "stream_pf gate test failed: " + msg;
-+            CK(cudaStreamDestroy(st0));
 +            return false;
 +        };
 +
