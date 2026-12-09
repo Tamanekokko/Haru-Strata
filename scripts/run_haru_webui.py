@@ -353,6 +353,14 @@ def _install_server_safety_wrappers(server) -> None:
                     flag[0] = False
                 return self._inner.release()
 
+            async def __aenter__(self):
+                await self.acquire()
+                return None
+
+            async def __aexit__(self, exc_type, exc, tb):
+                self.release()
+                return False
+
             def __getattr__(self, item):
                 return getattr(self._inner, item)
 
