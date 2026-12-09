@@ -404,7 +404,8 @@ def main() -> None:
     p.add_argument("--port", type=int, default=8998)
     p.add_argument("--language", default="ja")
     p.add_argument("--time-limit", type=int, default=7200)
-    p.add_argument("--network-profile", default="local", choices=["local", "internet"])
+    p.add_argument("--network-profile", default="internet", choices=["local", "internet"],
+                   help="Buffering profile between browser and server (default: internet, matching official Haru; use local for same-machine loopback)")
     p.add_argument("--webrtc", default="auto", choices=["auto", "on", "off"],
                    help="WebRTC low-latency Opus transport via official haru.webrtc (auto requires TURN; use 'on' for local LAN/localhost WebRTC)")
     p.add_argument("--ice-servers-file", default=None, help="Optional JSON file of RTCIceServer entries for WebRTC")
