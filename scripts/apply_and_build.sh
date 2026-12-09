@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Clone upstream Niko1221/Strata at the tested base commit, apply patches/haru-strata.patch,
-# and build `strata-haru` (CLI + built-in WebUI) and `libstrata_haru_standalone.so` (zero-PyTorch C ABI).
+# and build `strata-haru` (offline CLI) and `libstrata_haru_standalone.so` (zero-PyTorch C ABI).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -128,5 +128,5 @@ cmake --build "${STRATA_DIR}/build" \
 
 echo ""
 echo "Build complete:"
-echo "  CLI + Built-in WebUI : ${STRATA_DIR}/build/strata-haru"
+echo "  Offline CLI          : ${STRATA_DIR}/build/strata-haru"
 echo "  Zero-PyTorch C ABI   : ${STRATA_DIR}/build/libstrata_haru_standalone.so"

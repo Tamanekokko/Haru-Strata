@@ -33,8 +33,8 @@ cd Haru-Strata
 ```
 
 Outputs:
-- `./Strata/build/strata-haru` — Standalone C++20/CUDA CLI + built-in HTTP/WebSocket server
-- `./Strata/build/libstrata_haru_standalone.so` — Minimal 4-symbol C ABI shared library
+- `./Strata/build/strata-haru` — Standalone C++20/CUDA offline CLI & benchmark tool
+- `./Strata/build/libstrata_haru_standalone.so` — Minimal 4-symbol C ABI shared library for the official Haru React WebUI
 
 ### 2. Download `Haru-122B-A10B-Preview-GGUF` (selective download)
 
@@ -52,34 +52,13 @@ hf download higurashi-ai/Haru-122B-A10B-Preview-GGUF \
   --local-dir ./Haru-122B-A10B-Preview-GGUF
 ```
 
-### 3. Hardware Recipes
-
-```bash
-# Single 24-32 GB GPU (V100 32GB / RTX 4090 / RTX 5090) + 64 GB RAM
-./Strata/build/strata-haru \
-  --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 \
-  --device 0 --peer -1 --threads 3 --lm-head-int8 \
-  --serve --host 127.0.0.1 --port 8998
-
-# Dual GPU (2x RTX 3090 / 4090 / 5090 / V100 — works with OR without PCIe P2P)
-./Strata/build/strata-haru \
-  --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 \
-  --device 0 --peer 1 --lm-head-int8 \
-  --serve --host 127.0.0.1 --port 8998
-
-# High-VRAM Single GPU (RTX PRO 6000 96GB / H100 / H200 — all 48 layers in single CUDA Graph)
-./Strata/build/strata-haru \
-  --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 \
-  --device 0 --peer -1 --lm-head-int8 \
-  --serve --host 127.0.0.1 --port 8998
-```
-
-### 4. Official `higurashi-ai/Haru` React WebUI + WebRTC (Zero PyTorch)
+### 3. Official `higurashi-ai/Haru` React WebUI + WebRTC (Zero PyTorch)
 
 ```bash
 git clone --branch haru-speech-v0.2.0 https://github.com/higurashi-ai/Haru.git ./Haru
 pip install "aiohttp>=3.10,<4" numpy "sphn>=0.2,<0.3" soundfile scipy aiortc==1.15.0 "av>=14"
 
+# Single 24-32 GB GPU (V100 32GB / RTX 4090 / RTX 5090) + 64 GB RAM
 python3 scripts/run_haru_webui.py \
   --model-dir ./Haru-122B-A10B-Preview-GGUF \
   --haru-pkg ./Haru/haru \
@@ -87,9 +66,27 @@ python3 scripts/run_haru_webui.py \
   --quant NVFP4 --device 0 --peer -1 --threads 3 \
   --lm-head-int8 --network-profile local --webrtc on \
   --host 127.0.0.1 --port 8998
+
+# Dual GPU (2x RTX 3090 / 4090 / 5090 / V100 — works with OR without PCIe P2P)
+python3 scripts/run_haru_webui.py \
+  --model-dir ./Haru-122B-A10B-Preview-GGUF \
+  --haru-pkg ./Haru/haru \
+  --lib ./Strata/build/libstrata_haru_standalone.so \
+  --quant NVFP4 --device 0 --peer 1 \
+  --lm-head-int8 --network-profile local --webrtc on \
+  --host 127.0.0.1 --port 8998
+
+# High-VRAM Single GPU (RTX PRO 6000 96GB / H100 / H200 — all 48 layers in single CUDA Graph)
+python3 scripts/run_haru_webui.py \
+  --model-dir ./Haru-122B-A10B-Preview-GGUF \
+  --haru-pkg ./Haru/haru \
+  --lib ./Strata/build/libstrata_haru_standalone.so \
+  --quant NVFP4 --device 0 --peer -1 \
+  --lm-head-int8 --network-profile local --webrtc on \
+  --host 127.0.0.1 --port 8998
 ```
 
-*(Note: `--webrtc on` enables local/LAN WebRTC without TURN; `--webrtc auto` enables WebRTC only when TURN credentials are configured.)*
+*(Note: `--webrtc on` enables local/LAN WebRTC without TURN; `--webrtc auto` enables WebRTC only when TURN credentials are configured. For offline WAV benchmarking without Python, run `./Strata/build/strata-haru --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 --device 0 --peer -1 --threads 3 --lm-head-int8 --out-wav out.wav`.)*
 
 ## Responsible Use & Licensing
 
