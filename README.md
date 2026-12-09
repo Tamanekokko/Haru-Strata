@@ -17,7 +17,7 @@ A clean, **Haru-only patch set** on top of upstream [`Niko1221/Strata`](https://
 | **Minimum Haru-122B NVFP4 Memory** | 96 GB Blackwell GPU | ~20 GB VRAM + 64 GB RAM | 80 GB total (VRAM+RAM) | **~16–32 GB VRAM + 64 GB RAM (V100–RTX 5090)** |
 
 ### Key Engine Optimizations
-- **Single-GPU Streaming Prefill (`STRATA_HARU_MAIN_STREAM_PF`)**: Streams host-resident MoE layers into double-buffered 32-expert VRAM staging buffers (`~325 MiB`) overlapped with GPU `native_expert_grouped` execution for `T >= 32` prompt prefills.
+- **Single-GPU Streaming Prefill (`STRATA_HARU_MAIN_STREAM_PF`)**: Streams host-resident MoE layers into double-buffered 16-expert VRAM staging buffers (`~170 MiB`) overlapped with GPU `native_expert_grouped` execution. Auto-enabled for `T >= 256` prompt prefills when host experts live in the RAM arena (not under direct-mmap, which is auto-selected when RAM headroom is < 12 GiB, e.g. 64 GB RAM with a 24 GB card); `=1` forces it on for `T >= 32`, `=0` disables it.
 - **Voice Latent Cache + Prompt Snapshot Cache**: Caches encoded `VibeVoiceCodec` reference latents across character-card changes (0 ms re-encode) and snapshots full KV + Gated DeltaNet states for instant repeated starts.
 - **Compact Non-LM Footprint (`~2.06 GiB` VRAM)**: Native CUDA `VibeVoiceCodec`, `MeanFlowHead`, `AudioProjector`, and per-row INT8 `lm_head` with exact FP32 stream-token rows leave maximum VRAM for GPU-resident MoE layers.
 - **Low-Latency WebRTC + Official React WebUI**: Supports official `haru.webrtc` (`aiortc` 20 ms Opus + jitter buffer + PLC) and `local` network profile (`133.3 ms` playout start / `60 ms` catchup) with **zero `torch` import**.
@@ -77,17 +77,19 @@ hf download higurashi-ai/Haru-122B-A10B-Preview-GGUF \
 ### 4. Official `higurashi-ai/Haru` React WebUI + WebRTC (Zero PyTorch)
 
 ```bash
-git clone --branch v0.2.0 https://github.com/higurashi-ai/Haru.git ./Haru
-pip install aiohttp numpy sphn soundfile scipy aiortc av
+git clone --branch haru-speech-v0.2.0 https://github.com/higurashi-ai/Haru.git ./Haru
+pip install "aiohttp>=3.10,<4" numpy "sphn>=0.2,<0.3" soundfile scipy aiortc==1.15.0 "av>=14"
 
 python3 scripts/run_haru_webui.py \
   --model-dir ./Haru-122B-A10B-Preview-GGUF \
   --haru-pkg ./Haru/haru \
   --lib ./Strata/build/libstrata_haru_standalone.so \
   --quant NVFP4 --device 0 --peer -1 --threads 3 \
-  --lm-head-int8 --network-profile local --webrtc auto \
+  --lm-head-int8 --network-profile local --webrtc on \
   --host 127.0.0.1 --port 8998
 ```
+
+*(Note: `--webrtc on` enables local/LAN WebRTC without TURN; `--webrtc auto` enables WebRTC only when TURN credentials are configured.)*
 
 ## Responsible Use & Licensing
 

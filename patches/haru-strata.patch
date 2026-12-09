@@ -634,10 +634,10 @@ index 000000000..2f9163a47
 +}  // namespace strata::haru
 diff --git a/engine/include/strata/haru/device_policy.hpp b/engine/include/strata/haru/device_policy.hpp
 new file mode 100644
-index 000000000..80e5622a3
+index 000000000..94c068a57
 --- /dev/null
 +++ b/engine/include/strata/haru/device_policy.hpp
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,307 @@
 +// include/strata/haru/device_policy.hpp - Runtime GPU capability & multi-GPU topology policy (SM70..SM120+).
 +#pragma once
 +
@@ -802,12 +802,12 @@ index 000000000..80e5622a3
 +        err = "no CUDA-capable GPU detected";
 +        return false;
 +    }
-+    if (preferred_main >= count) {
++    if (preferred_main < -1 || preferred_main >= count) {
 +        err = "requested CUDA device " + std::to_string(preferred_main) + " out of range (detected " +
 +              std::to_string(count) + " GPU(s))";
 +        return false;
 +    }
-+    if (preferred_peer >= count) {
++    if (preferred_peer < -2 || preferred_peer >= count) {
 +        err = "requested peer CUDA device " + std::to_string(preferred_peer) + " out of range (detected " +
 +              std::to_string(count) + " GPU(s))";
 +        return false;
@@ -883,10 +883,19 @@ index 000000000..80e5622a3
 +        }
 +    }
 +
-+    if (preferred_peer >= 0 && preferred_peer != out.main_device) {
-+        if (find_gpu(preferred_peer)) {
-+            out.peer_device = preferred_peer;
++    if (preferred_peer >= 0) {
++        if (preferred_peer == out.main_device) {
++            if (orig_dev >= 0) (void) cudaSetDevice(orig_dev);
++            err = "requested peer CUDA device " + std::to_string(preferred_peer) +
++                  " must differ from main device " + std::to_string(out.main_device);
++            return false;
 +        }
++        if (!find_gpu(preferred_peer)) {
++            if (orig_dev >= 0) (void) cudaSetDevice(orig_dev);
++            err = "requested peer CUDA device " + std::to_string(preferred_peer) + " is unavailable";
++            return false;
++        }
++        out.peer_device = preferred_peer;
 +    } else if (preferred_peer == -2 && out.gpus.size() >= 2) {
 +        // Auto: prefer a peer with P2P access first; if none supports P2P, pick the other GPU with the
 +        // largest free VRAM (>= 2 GiB) for host-staged cudaMemcpyPeerAsync layer-split.
@@ -2243,10 +2252,10 @@ index 000000000..65d1fc7c3
 +}  // namespace strata::haru
 diff --git a/engine/include/strata/haru/haru_engine.hpp b/engine/include/strata/haru/haru_engine.hpp
 new file mode 100644
-index 000000000..238634708
+index 000000000..b39b4c9f2
 --- /dev/null
 +++ b/engine/include/strata/haru/haru_engine.hpp
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,152 @@
 +// include/strata/haru/haru_engine.hpp - Full standalone PyTorch-zero Haru full-duplex C++/CUDA engine.
 +#pragma once
 +
@@ -2389,7 +2398,8 @@ index 000000000..238634708
 +        std::vector<uint16_t> hidden_f16;
 +    };
 +    struct VoiceLatentCacheEntry {
-+        uint64_t audio_hash = 0;
++        uint64_t audio_hash = 0;   // two independent 64-bit digests over every reference sample
++        uint64_t audio_hash2 = 0;
 +        int ref_samples = 0;
 +        std::vector<float> ref_means;
 +    };
@@ -2831,10 +2841,10 @@ index 000000000..1f8c4a618
 +}  // namespace strata::haru
 diff --git a/engine/include/strata/haru/wav_io.hpp b/engine/include/strata/haru/wav_io.hpp
 new file mode 100644
-index 000000000..4dd2eab4b
+index 000000000..a47012fe8
 --- /dev/null
 +++ b/engine/include/strata/haru/wav_io.hpp
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,165 @@
 +// include/strata/haru/wav_io.hpp - Zero-dependency 24 kHz mono/stereo WAV reader & writer.
 +#pragma once
 +
@@ -2843,6 +2853,7 @@ index 000000000..4dd2eab4b
 +#include <cstdint>
 +#include <cstring>
 +#include <fstream>
++#include <limits>
 +#include <string>
 +#include <vector>
 +
@@ -2866,6 +2877,8 @@ index 000000000..4dd2eab4b
 +    }
 +    uint16_t audio_fmt = 0, channels = 0, bits = 0;
 +    uint32_t sample_rate = 0;
++    bool got_fmt = false;
++    bool got_data = false;
 +    std::vector<uint8_t> pcm;
 +    while (ifs) {
 +        char cid[4];
@@ -2883,6 +2896,9 @@ index 000000000..4dd2eab4b
 +            ifs.read(reinterpret_cast<char*>(&block_align), 2);
 +            ifs.read(reinterpret_cast<char*>(&bits), 2);
 +            if (csz > 16) ifs.seekg(static_cast<std::streamoff>(csz - 16), std::ios::cur);
++            if (csz & 1u) ifs.seekg(1, std::ios::cur);
++            got_fmt = true;
++            if (got_data) break;
 +        } else if (std::memcmp(cid, "data", 4) == 0) {
 +            constexpr uint32_t kMaxWavBytes = 256u * 1024u * 1024u;
 +            if (csz > kMaxWavBytes) {
@@ -2898,7 +2914,9 @@ index 000000000..4dd2eab4b
 +            pcm.resize(to_read);
 +            ifs.read(reinterpret_cast<char*>(pcm.data()), static_cast<std::streamsize>(to_read));
 +            pcm.resize(static_cast<size_t>(ifs.gcount()));
-+            break;
++            if (csz & 1u) ifs.seekg(1, std::ios::cur);
++            got_data = true;
++            if (got_fmt) break;
 +        } else {
 +            ifs.seekg(static_cast<std::streamoff>(csz + (csz & 1u)), std::ios::cur);
 +        }
@@ -2950,6 +2968,10 @@ index 000000000..4dd2eab4b
 +
 +inline bool write_wav_pcm16(const std::string& path, const float* samples, size_t n_samples, int sample_rate,
 +                            std::string& err) {
++    if (n_samples > (std::numeric_limits<uint32_t>::max() - 36u) / 2u) {
++        err = "WAV output exceeds 4 GiB RIFF size limit: " + path;
++        return false;
++    }
 +    std::ofstream ofs(path, std::ios::binary);
 +    if (!ofs) {
 +        err = "cannot create WAV: " + path;
@@ -2980,7 +3002,11 @@ index 000000000..4dd2eab4b
 +        pcm[i] = static_cast<int16_t>(std::lrintf(x * 32767.0f));
 +    }
 +    ofs.write(reinterpret_cast<const char*>(pcm.data()), static_cast<std::streamsize>(data_bytes));
-+    return static_cast<bool>(ofs);
++    if (!ofs) {
++        err = "failed writing WAV: " + path;
++        return false;
++    }
++    return true;
 +}
 +
 +}  // namespace strata::haru
@@ -3084,10 +3110,20 @@ index 0663a79fa..9d2956099 100644
  constexpr size_t kNvfp4Tail = 16;
  
 diff --git a/engine/include/strata/kernels/cpu/pool.hpp b/engine/include/strata/kernels/cpu/pool.hpp
-index 35ff86fc8..ffa58790f 100644
+index 35ff86fc8..359a6982f 100644
 --- a/engine/include/strata/kernels/cpu/pool.hpp
 +++ b/engine/include/strata/kernels/cpu/pool.hpp
-@@ -357,8 +357,9 @@ private:
+@@ -336,7 +336,8 @@ private:
+     // (kIdle, kWaitParked, kWaitDone, or its job), printed by the serve watchdog through `diag`
+     static constexpr int32_t kParked = -1, kSleeping = -2, kBetween = -3, kIdle = -10, kWaitParked = -11,
+                              kWaitDone = -12;
+-    std::unique_ptr<std::atomic<int32_t>[]> wstate_;
++    struct alignas(64) WorkerState { std::atomic<int32_t> state{kParked}; };
++    std::unique_ptr<WorkerState[]> wstate_;
+     std::atomic<int32_t> hstate_{kIdle};
+     std::atomic<int64_t> hstate_ms_{0};
+     alignas(64) std::atomic<uint64_t> head_{0};   // epoch << 32 | njobs << 16 | next index (issue #29)
+@@ -357,8 +358,9 @@ private:
      void (*range_fn_)(void*, int) = nullptr;
      void* range_ctx_ = nullptr;
      int parts_a_ = 1, parts_b_ = 1;
@@ -3098,7 +3134,7 @@ index 35ff86fc8..ffa58790f 100644
          ActQ a2;
      };
      std::vector<SplitBuf> split_;
-@@ -367,7 +368,7 @@ private:
+@@ -367,7 +369,7 @@ private:
      int64_t mrows_ = 0;     // rows of the current multi phase across all its experts (n * FF, then n * H)
      int mtasks_ = 1;        // equal row ranges the phase is cut into
      struct SplitBufMulti {
@@ -3162,10 +3198,10 @@ index 89368e10a..fe3673fdc 100644
  }  // namespace strata::qwen35
 diff --git a/engine/src/haru/audio_head.cu b/engine/src/haru/audio_head.cu
 new file mode 100644
-index 000000000..23363c68e
+index 000000000..65a01cb25
 --- /dev/null
 +++ b/engine/src/haru/audio_head.cu
-@@ -0,0 +1,1098 @@
+@@ -0,0 +1,1129 @@
 +// src/haru/audio_head.cu - Pure C++/CUDA AudioProjector, MeanFlowHead, and TextIOHead (zero PyTorch).
 +#include "strata/haru/audio_head.hpp"
 +
@@ -3711,7 +3747,11 @@ index 000000000..23363c68e
 +bool AudioProjector::forward(cublasHandle_t cublas, cudaStream_t stream, const __half* d_in, __half* d_out, int B,
 +                             bool add_to_out, std::string& err) {
 +    if (B > scratch_cap_) {
-+        if (d_scratch_) cudaFree(d_scratch_);
++        if (d_scratch_) {
++            cudaFree(d_scratch_);
++            d_scratch_ = nullptr;
++            scratch_cap_ = 0;
++        }
 +        const size_t bytes = (size_t)B * H_ * sizeof(__half);
 +        HARU_CK_CUDA(cudaMalloc(&d_scratch_, bytes), err);
 +        scratch_cap_ = B;
@@ -3792,8 +3832,22 @@ index 000000000..23363c68e
 +    if (!upload_st_f16(st, "head.cond_proj.weight", &d_cond_proj_w_, (size_t)H_ * H_, vram_bytes_, err))
 +        return false;
 +
-+    auto load_se = [&](const std::string& p, ScalarEmbedHost& dst) {
-+        return st.read_f32(p + ".fc1.weight", dst.fc1_w, err) && st.read_f32(p + ".fc2.weight", dst.fc2_w, err);
++    auto load_se = [&](const std::string& p, ScalarEmbedHost& dst) -> bool {
++        if (!st.read_f32(p + ".fc1.weight", dst.fc1_w, err) || !st.read_f32(p + ".fc2.weight", dst.fc2_w, err))
++            return false;
++        const size_t exp_fc1 = static_cast<size_t>(H_) * 256u;
++        const size_t exp_fc2 = static_cast<size_t>(H_) * static_cast<size_t>(H_);
++        if (dst.fc1_w.size() != exp_fc1) {
++            err = p + ".fc1.weight size mismatch: got " + std::to_string(dst.fc1_w.size()) + ", expected " +
++                  std::to_string(exp_fc1);
++            return false;
++        }
++        if (dst.fc2_w.size() != exp_fc2) {
++            err = p + ".fc2.weight size mismatch: got " + std::to_string(dst.fc2_w.size()) + ", expected " +
++                  std::to_string(exp_fc2);
++            return false;
++        }
++        return true;
 +    };
 +    if (!load_se("head.t_embed", t_embed_) || !load_se("head.dt_embed", dt_embed_) ||
 +        !load_se("head.h_embed", h_embed_) || !load_se("head.omega_embed", omega_embed_))
@@ -3859,6 +3913,7 @@ index 000000000..23363c68e
 +
 +bool MeanFlowHead::ensure_workspace(int B, std::string& err) {
 +    if (B <= ws_cap_) return true;
++    ws_cap_ = 0;
 +    if (graph_exec_) {
 +        cudaGraphExecDestroy(graph_exec_);
 +        graph_exec_ = nullptr;
@@ -3930,7 +3985,7 @@ index 000000000..23363c68e
 +bool MeanFlowHead::sample(cublasHandle_t cublas, cudaStream_t stream, const __half* d_hidden, const __half* d_noise,
 +                          float* d_out, int B, float guidance_scale, int steps, std::string& err) {
 +    if (steps <= 0) steps = cfg_.num_steps;
-+    if (guidance_scale <= 0.0f) guidance_scale = cfg_.guidance_scale;
++    if (!(guidance_scale > 0.0f) || !std::isfinite(guidance_scale)) guidance_scale = cfg_.guidance_scale;
 +    if (!ensure_workspace(B, err)) return false;
 +    const float h_step = 1.0f / static_cast<float>(steps);
 +    if (steps == 1) {
@@ -3955,7 +4010,7 @@ index 000000000..23363c68e
 +bool MeanFlowHead::sample_t1(cublasHandle_t cublas, cudaStream_t stream, const __half* d_hidden, const __half* d_noise,
 +                             float* d_out, float guidance_scale, int steps, std::string& err) {
 +    if (steps <= 0) steps = cfg_.num_steps;
-+    if (guidance_scale <= 0.0f) guidance_scale = cfg_.guidance_scale;
++    if (!(guidance_scale > 0.0f) || !std::isfinite(guidance_scale)) guidance_scale = cfg_.guidance_scale;
 +    if (steps != 1) return sample(cublas, stream, d_hidden, d_noise, d_out, 1, guidance_scale, steps, err);
 +    if (!ensure_workspace(1, err)) return false;
 +    if (!ensure_scalar_cache(0.0f, 1.0f, guidance_scale, stream, err)) return false;
@@ -4050,6 +4105,12 @@ index 000000000..23363c68e
 +
 +bool read_gguf_row_f32(const strata::GgufFile& gf, const strata::TensorInfo& ti, int row, int H, float* dst,
 +                       std::string& err) {
++    if (row < 0 || H <= 0 ||
++        static_cast<size_t>(row + 1) * static_cast<size_t>(H) > static_cast<size_t>(ti.elements())) {
++        err = "GGUF row index out of bounds for " + ti.name + ": row=" + std::to_string(row) +
++              " H=" + std::to_string(H) + " elements=" + std::to_string(ti.elements());
++        return false;
++    }
 +    const uint8_t* src = gf.tensor_data(ti);
 +    const char* tn = ti.type_name();
 +    const size_t off = static_cast<size_t>(row) * static_cast<size_t>(H);
@@ -4104,6 +4165,12 @@ index 000000000..23363c68e
 +            }
 +            if (!got_out) {
 +                if (const auto* ti = gf.find("output.weight")) {
++                    const size_t req_elems = static_cast<size_t>(V_) * static_cast<size_t>(H_);
++                    if (static_cast<size_t>(ti->elements()) < req_elems) {
++                        err = "output.weight size mismatch: got " + std::to_string(ti->elements()) +
++                              " elems, expected at least " + std::to_string(req_elems);
++                        return false;
++                    }
 +                    for (size_t k = 0; k < fp32_ids_.size(); ++k) {
 +                        if (fp32_ids_[k] < 0 || fp32_ids_[k] >= V_) {
 +                            err = "fp32 stream token id out of range: " + std::to_string(fp32_ids_[k]);
@@ -4266,10 +4333,10 @@ index 000000000..23363c68e
 +}  // namespace strata::haru
 diff --git a/engine/src/haru/bpe_tokenizer.cpp b/engine/src/haru/bpe_tokenizer.cpp
 new file mode 100644
-index 000000000..715d9ed00
+index 000000000..81ccaacab
 --- /dev/null
 +++ b/engine/src/haru/bpe_tokenizer.cpp
-@@ -0,0 +1,500 @@
+@@ -0,0 +1,513 @@
 +// src/haru/bpe_tokenizer.cpp - Fast zero-dependency HuggingFace tokenizer.json BPE loader & encoder.
 +#include "strata/haru/bpe_tokenizer.hpp"
 +
@@ -4359,6 +4426,7 @@ index 000000000..715d9ed00
 +                                else if (h >= 'A' && h <= 'F') lo |= (h - 'A' + 10);
 +                                else return false;
 +                            }
++                            if (lo < 0xDC00 || lo > 0xDFFF) return false;
 +                            cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
 +                        }
 +                        out += cp_to_utf8(cp);
@@ -4502,12 +4570,15 @@ index 000000000..715d9ed00
 +                std::string ak;
 +                while (fj.p < fj.n) {
 +                    fj.ws();
++                    if (fj.p >= fj.n) return false;
 +                    if (fj.s[fj.p] == '}') { ++fj.p; break; }
 +                    if (!fj.read_string(ak)) return false;
-+                    fj.ws(); ++fj.p;  // ':'
-+                    if (ak == "id") fj.read_int(tid);
-+                    else if (ak == "content") fj.read_string(content);
-+                    else fj.skip_value();
++                    fj.ws();
++                    if (fj.p >= fj.n || fj.s[fj.p] != ':') return false;
++                    ++fj.p;
++                    if (ak == "id") { if (!fj.read_int(tid)) return false; }
++                    else if (ak == "content") { if (!fj.read_string(content)) return false; }
++                    else { if (!fj.skip_value()) return false; }
 +                    fj.ws();
 +                    if (fj.p < fj.n && fj.s[fj.p] == ',') ++fj.p;
 +                }
@@ -4526,9 +4597,12 @@ index 000000000..715d9ed00
 +            std::string mk;
 +            while (fj.p < fj.n) {
 +                fj.ws();
++                if (fj.p >= fj.n) return false;
 +                if (fj.s[fj.p] == '}') { ++fj.p; break; }
 +                if (!fj.read_string(mk)) return false;
-+                fj.ws(); ++fj.p;  // ':'
++                fj.ws();
++                if (fj.p >= fj.n || fj.s[fj.p] != ':') return false;
++                ++fj.p;
 +                if (mk == "vocab") {
 +                    fj.ws();
 +                    if (fj.p >= fj.n || fj.s[fj.p] != '{') return false;
@@ -4536,9 +4610,12 @@ index 000000000..715d9ed00
 +                    std::string piece;
 +                    while (fj.p < fj.n) {
 +                        fj.ws();
++                        if (fj.p >= fj.n) return false;
 +                        if (fj.s[fj.p] == '}') { ++fj.p; break; }
 +                        if (!fj.read_string(piece)) return false;
-+                        fj.ws(); ++fj.p;  // ':'
++                        fj.ws();
++                        if (fj.p >= fj.n || fj.s[fj.p] != ':') return false;
++                        ++fj.p;
 +                        int tid = -1;
 +                        if (!fj.read_int(tid)) return false;
 +                        piece_to_id_[piece] = tid;
@@ -4556,6 +4633,7 @@ index 000000000..715d9ed00
 +                    std::string m, m2;
 +                    while (fj.p < fj.n) {
 +                        fj.ws();
++                        if (fj.p >= fj.n) return false;
 +                        if (fj.s[fj.p] == ']') { ++fj.p; break; }
 +                        if (fj.s[fj.p] == '"') {
 +                            if (!fj.read_string(m)) return false;
@@ -4563,24 +4641,26 @@ index 000000000..715d9ed00
 +                        } else if (fj.s[fj.p] == '[') {
 +                            ++fj.p;
 +                            if (!fj.read_string(m)) return false;
-+                            fj.ws(); if (fj.s[fj.p] == ',') ++fj.p;
++                            fj.ws(); if (fj.p < fj.n && fj.s[fj.p] == ',') ++fj.p;
 +                            if (!fj.read_string(m2)) return false;
-+                            fj.ws(); if (fj.s[fj.p] == ']') ++fj.p;
++                            fj.ws();
++                            if (fj.p >= fj.n || fj.s[fj.p] != ']') return false;
++                            ++fj.p;
 +                            merge_rank_[m + " " + m2] = rank++;
 +                        } else {
-+                            fj.skip_value();
++                            if (!fj.skip_value()) return false;
 +                        }
 +                        fj.ws();
 +                        if (fj.p < fj.n && fj.s[fj.p] == ',') ++fj.p;
 +                    }
 +                } else {
-+                    fj.skip_value();
++                    if (!fj.skip_value()) return false;
 +                }
 +                fj.ws();
 +                if (fj.p < fj.n && fj.s[fj.p] == ',') ++fj.p;
 +            }
 +        } else {
-+            fj.skip_value();
++            if (!fj.skip_value()) return false;
 +        }
 +        fj.ws();
 +        if (fj.p < fj.n && fj.s[fj.p] == ',') ++fj.p;
@@ -5262,10 +5342,10 @@ index 000000000..7938147f3
 +}
 diff --git a/engine/src/haru/haru_c_api.cpp b/engine/src/haru/haru_c_api.cpp
 new file mode 100644
-index 000000000..7b56d2be9
+index 000000000..3cdda6cd7
 --- /dev/null
 +++ b/engine/src/haru/haru_c_api.cpp
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,228 @@
 +// src/haru/haru_c_api.cpp - Minimal C ABI for the zero-PyTorch standalone Haru C++/CUDA engine.
 +#include "strata/haru/bpe_tokenizer.hpp"
 +#include "strata/haru/haru_engine.hpp"
@@ -5296,16 +5376,35 @@ index 000000000..7b56d2be9
 +};
 +
 +// Issue #42: UTF-8 boundary-safe copy so multi-byte Japanese characters are never split mid-codepoint.
-+void copy_str(const std::string& s, char* buf, int cap) {
++void copy_str_n(const char* s, size_t slen, char* buf, int cap) noexcept {
 +    if (!buf || cap <= 0) return;
-+    size_t n = std::min<size_t>(s.size(), static_cast<size_t>(cap - 1));
-+    if (n < s.size()) {
++    if (!s) {
++        buf[0] = '\0';
++        return;
++    }
++    size_t n = std::min<size_t>(slen, static_cast<size_t>(cap - 1));
++    if (n < slen) {
 +        while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0u) == 0x80u) {
 +            --n;
 +        }
 +    }
-+    if (n > 0) std::memcpy(buf, s.data(), n);
++    if (n > 0) std::memcpy(buf, s, n);
 +    buf[n] = '\0';
++}
++
++void copy_str(const char* s, char* buf, int cap) noexcept {
++    copy_str_n(s, s ? std::strlen(s) : 0, buf, cap);
++}
++
++void copy_str(const std::string& s, char* buf, int cap) noexcept {
++    copy_str_n(s.data(), s.size(), buf, cap);
++}
++
++void copy_exc(const char* fn, const char* what, char* buf, int cap) noexcept {
++    if (!buf || cap <= 0) return;
++    char tmp[512];
++    std::snprintf(tmp, sizeof(tmp), "C++ exception in %s: %s", fn ? fn : "?", what ? what : "(null)");
++    copy_str(tmp, buf, cap);
 +}
 +
 +std::string decode_delta(StandaloneHandle* h, int token) {
@@ -5362,7 +5461,7 @@ index 000000000..7b56d2be9
 +        }
 +        return h.release();
 +    } catch (const std::exception& e) {
-+        copy_str(std::string("C++ exception in strata_haru_standalone_create: ") + e.what(), err_buf, err_cap);
++        copy_exc("strata_haru_standalone_create", e.what(), err_buf, err_cap);
 +        return nullptr;
 +    } catch (...) {
 +        copy_str("unknown C++ exception in strata_haru_standalone_create", err_buf, err_cap);
@@ -5429,7 +5528,7 @@ index 000000000..7b56d2be9
 +        if (out_seconds) *out_seconds = fr.total_ms * 1e-3;
 +        return 0;
 +    } catch (const std::exception& e) {
-+        copy_str(std::string("C++ exception in strata_haru_standalone_start: ") + e.what(), err_buf, err_cap);
++        copy_exc("strata_haru_standalone_start", e.what(), err_buf, err_cap);
 +        return -1;
 +    } catch (...) {
 +        copy_str("unknown C++ exception in strata_haru_standalone_start", err_buf, err_cap);
@@ -5466,7 +5565,7 @@ index 000000000..7b56d2be9
 +        if (out_seconds) *out_seconds = fr.total_ms * 1e-3;
 +        return 0;
 +    } catch (const std::exception& e) {
-+        copy_str(std::string("C++ exception in strata_haru_standalone_step: ") + e.what(), err_buf, err_cap);
++        copy_exc("strata_haru_standalone_step", e.what(), err_buf, err_cap);
 +        return -1;
 +    } catch (...) {
 +        copy_str("unknown C++ exception in strata_haru_standalone_step", err_buf, err_cap);
@@ -5477,10 +5576,10 @@ index 000000000..7b56d2be9
 +}  // extern "C"
 diff --git a/engine/src/haru/haru_cli.cpp b/engine/src/haru/haru_cli.cpp
 new file mode 100644
-index 000000000..a7a6bd3c3
+index 000000000..96da288b0
 --- /dev/null
 +++ b/engine/src/haru/haru_cli.cpp
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,261 @@
 +// src/haru/haru_cli.cpp - Zero-PyTorch standalone Haru full-duplex CLI & built-in WebUI server (`strata-haru`).
 +#include "strata/haru/bpe_tokenizer.hpp"
 +#include "strata/haru/haru_engine.hpp"
@@ -5488,6 +5587,8 @@ index 000000000..a7a6bd3c3
 +#include "strata/haru/ws_server.hpp"
 +
 +#include <algorithm>
++#include <cerrno>
++#include <climits>
 +#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
@@ -5496,6 +5597,38 @@ index 000000000..a7a6bd3c3
 +#include <vector>
 +
 +using namespace strata::haru;
++
++static bool parse_int_arg(const char* flag, const std::string& val, int& out) {
++    if (val.empty()) {
++        std::fprintf(stderr, "invalid integer for %s: empty\n", flag);
++        return false;
++    }
++    errno = 0;
++    char* endp = nullptr;
++    long long v = std::strtoll(val.c_str(), &endp, 10);
++    if (errno != 0 || !endp || *endp != '\0' || v < INT_MIN || v > INT_MAX) {
++        std::fprintf(stderr, "invalid integer for %s: '%s'\n", flag, val.c_str());
++        return false;
++    }
++    out = static_cast<int>(v);
++    return true;
++}
++
++static bool parse_u64_arg(const char* flag, const std::string& val, uint64_t& out) {
++    if (val.empty() || val[0] == '-') {
++        std::fprintf(stderr, "invalid unsigned integer for %s: '%s'\n", flag, val.c_str());
++        return false;
++    }
++    errno = 0;
++    char* endp = nullptr;
++    unsigned long long v = std::strtoull(val.c_str(), &endp, 10);
++    if (errno != 0 || !endp || *endp != '\0') {
++        std::fprintf(stderr, "invalid unsigned integer for %s: '%s'\n", flag, val.c_str());
++        return false;
++    }
++    out = static_cast<uint64_t>(v);
++    return true;
++}
 +
 +static void print_usage(const char* prog) {
 +    std::fprintf(stderr,
@@ -5525,7 +5658,7 @@ index 000000000..a7a6bd3c3
 +    ServerConfig scfg;
 +    bool serve_mode = false;
 +    std::string system_prompt, user_wav, ref_wav, out_wav;
-+    int max_frames = 30;
++    int max_frames = -1;
 +    bool speak_first = false;
 +    uint64_t seed = 42;
 +
@@ -5542,7 +5675,7 @@ index 000000000..a7a6bd3c3
 +        else if (a == "--serve") serve_mode = true;
 +        else if (a == "--host") scfg.host = need("--host");
 +        else if (a == "--port") {
-+            scfg.port = std::atoi(need("--port").c_str());
++            if (!parse_int_arg("--port", need("--port"), scfg.port)) return 1;
 +            if (scfg.port < 1 || scfg.port > 65535) {
 +                std::fprintf(stderr, "--port must be in [1, 65535] (got %d)\n", scfg.port);
 +                return 1;
@@ -5554,17 +5687,27 @@ index 000000000..a7a6bd3c3
 +        else if (a == "--ref-wav") ref_wav = need("--ref-wav");
 +        else if (a == "--out-wav") out_wav = need("--out-wav");
 +        else if (a == "--frames") {
-+            max_frames = std::atoi(need("--frames").c_str());
++            if (!parse_int_arg("--frames", need("--frames"), max_frames)) return 1;
 +            if (max_frames < 0) {
 +                std::fprintf(stderr, "--frames must be >= 0 (got %d)\n", max_frames);
 +                return 1;
 +            }
 +        }
-+        else if (a == "--device") opts.device = std::atoi(need("--device").c_str());
-+        else if (a == "--peer") opts.peer_device = std::atoi(need("--peer").c_str());
-+        else if (a == "--threads") opts.threads = std::atoi(need("--threads").c_str());
++        else if (a == "--device") {
++            if (!parse_int_arg("--device", need("--device"), opts.device)) return 1;
++        }
++        else if (a == "--peer") {
++            if (!parse_int_arg("--peer", need("--peer"), opts.peer_device)) return 1;
++        }
++        else if (a == "--threads") {
++            if (!parse_int_arg("--threads", need("--threads"), opts.threads)) return 1;
++            if (opts.threads < 0) {
++                std::fprintf(stderr, "--threads must be >= 0 (got %d)\n", opts.threads);
++                return 1;
++            }
++        }
 +        else if (a == "--context") {
-+            opts.context = std::atoi(need("--context").c_str());
++            if (!parse_int_arg("--context", need("--context"), opts.context)) return 1;
 +            if (opts.context < 64) {
 +                std::fprintf(stderr, "--context must be >= 64 (got %d)\n", opts.context);
 +                return 1;
@@ -5572,7 +5715,8 @@ index 000000000..a7a6bd3c3
 +        }
 +        else if (a == "--lm-head-int8") opts.lm_head_int8 = true;
 +        else if (a == "--host-topk") {
-+            const int k = std::atoi(need("--host-topk").c_str());
++            int k = 0;
++            if (!parse_int_arg("--host-topk", need("--host-topk"), k)) return 1;
 +            if (k < 1 || k > 8) {
 +                std::fprintf(stderr, "--host-topk must be in [1, 8] (got %d)\n", k);
 +                return 1;
@@ -5580,7 +5724,9 @@ index 000000000..a7a6bd3c3
 +            opts.host_topk = k;
 +        }
 +        else if (a == "--speak-first") speak_first = true;
-+        else if (a == "--seed") seed = std::strtoull(need("--seed").c_str(), nullptr, 10);
++        else if (a == "--seed") {
++            if (!parse_u64_arg("--seed", need("--seed"), seed)) return 1;
++        }
 +        else if (a == "-h" || a == "--help") {
 +            print_usage(argv[0]);
 +            return 0;
@@ -5628,9 +5774,8 @@ index 000000000..a7a6bd3c3
 +    }
 +
 +    const int F = engine.config().frame_samples;
-+    if (!user_audio.empty()) {
-+        const int wav_frames = (static_cast<int>(user_audio.size()) + F - 1) / F;
-+        if (max_frames <= 0) max_frames = wav_frames;
++    if (max_frames < 0) {
++        max_frames = !user_audio.empty() ? ((static_cast<int>(user_audio.size()) + F - 1) / F) : 30;
 +    }
 +    if (user_audio.size() < static_cast<size_t>(max_frames) * F) {
 +        user_audio.resize(static_cast<size_t>(max_frames) * F, 0.0f);
@@ -5698,10 +5843,10 @@ index 000000000..a7a6bd3c3
 +}
 diff --git a/engine/src/haru/haru_engine.cpp b/engine/src/haru/haru_engine.cpp
 new file mode 100644
-index 000000000..de674e1d1
+index 000000000..0fad07131
 --- /dev/null
 +++ b/engine/src/haru/haru_engine.cpp
-@@ -0,0 +1,867 @@
+@@ -0,0 +1,885 @@
 +// src/haru/haru_engine.cpp - Full standalone PyTorch-zero Haru full-duplex C++/CUDA engine.
 +#include "strata/haru/haru_engine.hpp"
 +
@@ -5767,14 +5912,30 @@ index 000000000..de674e1d1
 +constexpr double kMaxReferenceSeconds = 180.0;
 +constexpr size_t kMaxPromptSnapshots = 4;
 +
++inline uint64_t mix64(uint64_t x) {
++    x += 0x9e3779b97f4a7c15ULL;
++    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
++    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
++    return x ^ (x >> 31);
++}
++
++/// Two independent 64-bit digests over EVERY reference sample (bit patterns), for the voice latent cache.
++/// (Sampling only ~1024 points let two same-length clips that differ between the sampled points share cached latents.)
++void ref_audio_digest(const float* audio, int n, uint64_t& d1, uint64_t& d2) {
++    d1 = 1469598103934665603ULL ^ static_cast<uint64_t>(n);
++    d2 = mix64(0x243f6a8885a308d3ULL ^ static_cast<uint64_t>(n));
++    for (int i = 0; i < n; ++i) {
++        uint32_t bits = 0;
++        std::memcpy(&bits, audio + i, sizeof(bits));
++        d1 = (d1 ^ bits) * 1099511628211ULL;
++        d2 = mix64(d2 ^ (static_cast<uint64_t>(bits) | (static_cast<uint64_t>(static_cast<uint32_t>(i)) << 32)));
++    }
++}
++
++/// The reference latents baked into a prompt snapshot are `means + noise(seed)`, so with a reference clip and an
++/// explicit seed the seed is part of the key: a different seed must not restore another seed's prefill state.
 +std::string make_prompt_cache_key(const std::vector<int>& prompt_token_ids, const float* ref_audio, int ref_samples,
-+                                  bool speak_first) {
-+    auto mix64 = [](uint64_t x) {
-+        x += 0x9e3779b97f4a7c15ULL;
-+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-+        return x ^ (x >> 31);
-+    };
++                                  bool speak_first, bool has_seed, uint64_t seed) {
 +    uint64_t h1 = 14695981039346656037ULL;
 +    uint64_t h2 = 0x243f6a8885a308d3ULL;
 +    auto feed_bytes = [&](const void* data, size_t len) {
@@ -5793,10 +5954,12 @@ index 000000000..de674e1d1
 +    feed_bytes(&n_ref, sizeof(n_ref));
 +    if (ref_audio && ref_samples > 0) feed_bytes(ref_audio, static_cast<size_t>(ref_samples) * sizeof(float));
 +    feed_bytes(&sf, sizeof(sf));
-+    char buf[96];
-+    std::snprintf(buf, sizeof(buf), "p%llu_r%llu_s%u_%016llx%016llx",
++    const bool seeded = has_seed && ref_audio && ref_samples > 0;
++    if (seeded) feed_bytes(&seed, sizeof(seed));
++    char buf[128];
++    std::snprintf(buf, sizeof(buf), "p%llu_r%llu_s%u%s_%016llx%016llx",
 +                  static_cast<unsigned long long>(n_tok), static_cast<unsigned long long>(n_ref),
-+                  static_cast<unsigned int>(sf), static_cast<unsigned long long>(h1),
++                  static_cast<unsigned int>(sf), seeded ? "_k" : "", static_cast<unsigned long long>(h1),
 +                  static_cast<unsigned long long>(h2));
 +    return std::string(buf);
 +}
@@ -5808,6 +5971,7 @@ index 000000000..de674e1d1
 +void HaruEngine::close() {
 +    session_active_ = false;
 +    prompt_hidden_cache_.clear();
++    voice_latent_cache_.clear();
 +    if (lm_ || stream_ || aux_stream_ || cublas_) {
 +        cudaSetDevice(topo_.main_device);
 +    }
@@ -6046,7 +6210,7 @@ index 000000000..de674e1d1
 +    HARU_ENGINE_CK(cudaSetDevice(topo_.main_device), err);
 +
 +    sample_cfg_ = sample_cfg;
-+    guidance_scale_ = (guidance_scale > 0.0f) ? guidance_scale : cfg_.head.guidance_scale;
++    guidance_scale_ = (std::isfinite(guidance_scale) && guidance_scale > 0.0f) ? guidance_scale : cfg_.head.guidance_scale;
 +    if (has_seed) {
 +        rng_.seed(seed);
 +    } else {
@@ -6077,8 +6241,12 @@ index 000000000..de674e1d1
 +    const int D = cfg_.latent_dim;
 +    const int H = cfg_.hidden_size();
 +    const int F = cfg_.frame_samples;
-+    const std::string cache_key = make_prompt_cache_key(prompt_token_ids, ref_audio, ref_samples, speak_first);
++    const char* no_pc = std::getenv("HARU_NO_PROMPT_CACHE");
++    const bool use_prompt_cache = !(no_pc && *no_pc && std::atoi(no_pc) != 0);
++    const std::string cache_key =
++        make_prompt_cache_key(prompt_token_ids, ref_audio, ref_samples, speak_first, has_seed, seed);
 +
++    if (use_prompt_cache)
 +    for (auto it = prompt_hidden_cache_.begin(); it != prompt_hidden_cache_.end(); ++it) {
 +        if (it->key == cache_key && it->hidden_f16.size() == static_cast<size_t>(H)) {
 +            std::string snap_err;
@@ -6126,16 +6294,11 @@ index 000000000..de674e1d1
 +    // so changing the character card while keeping the same voice skips VibeVoiceCodec re-encoding (0 ms).
 +    std::vector<float> ref_means;
 +    if (ref_audio && ref_samples > 0) {
-+        uint64_t vhash = 1469598103934665603ULL ^ static_cast<uint64_t>(ref_samples);
-+        const int step_s = std::max(1, ref_samples / 1024);
-+        for (int i = 0; i < ref_samples; i += step_s) {
-+            uint32_t bits = 0;
-+            std::memcpy(&bits, ref_audio + i, sizeof(bits));
-+            vhash = (vhash ^ bits) * 1099511628211ULL;
-+        }
++        uint64_t vhash = 0, vhash2 = 0;
++        ref_audio_digest(ref_audio, ref_samples, vhash, vhash2);
 +        bool voice_hit = false;
 +        for (auto it = voice_latent_cache_.begin(); it != voice_latent_cache_.end(); ++it) {
-+            if (it->audio_hash == vhash && it->ref_samples == ref_samples) {
++            if (it->audio_hash == vhash && it->audio_hash2 == vhash2 && it->ref_samples == ref_samples) {
 +                ref_means = it->ref_means;
 +                if (it != voice_latent_cache_.begin()) {
 +                    VoiceLatentCacheEntry tmp = std::move(*it);
@@ -6151,6 +6314,7 @@ index 000000000..de674e1d1
 +            if (!codec_.reset_encoder_state(stream_, err)) return false;
 +            VoiceLatentCacheEntry ve;
 +            ve.audio_hash = vhash;
++            ve.audio_hash2 = vhash2;
 +            ve.ref_samples = ref_samples;
 +            ve.ref_means = ref_means;
 +            while (voice_latent_cache_.size() >= 8) voice_latent_cache_.pop_back();
@@ -6338,8 +6502,7 @@ index 000000000..de674e1d1
 +    frame_index_ = 0;
 +
 +    // Cache prompt KV/GDN snapshot + final hidden state so guidance_scale/sampling tweaks skip re-prefill.
-+    const char* no_pc = std::getenv("HARU_NO_PROMPT_CACHE");
-+    if (!(no_pc && *no_pc && std::atoi(no_pc) != 0)) {
++    if (use_prompt_cache) {
 +        PromptHiddenCacheEntry entry;
 +        entry.key = cache_key;
 +        entry.pos = n_total;
@@ -6571,10 +6734,10 @@ index 000000000..de674e1d1
 +}  // namespace strata::haru
 diff --git a/engine/src/haru/haru_m2_test.cpp b/engine/src/haru/haru_m2_test.cpp
 new file mode 100644
-index 000000000..e284d4744
+index 000000000..4fa1ee655
 --- /dev/null
 +++ b/engine/src/haru/haru_m2_test.cpp
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,205 @@
 +// src/haru/haru_m2_test.cpp - Standalone C++/CUDA verification & benchmark for M1/M2 (zero PyTorch).
 +#include "strata/haru/audio_head.hpp"
 +#include "strata/haru/config.hpp"
@@ -6584,6 +6747,7 @@ index 000000000..e284d4744
 +#include <chrono>
 +#include <cmath>
 +#include <cstdio>
++#include <cstdlib>
 +#include <cstring>
 +#include <fstream>
 +#include <string>
@@ -6597,7 +6761,12 @@ index 000000000..e284d4744
 +}
 +
 +int main(int argc, char** argv) {
-+    const std::string model_dir = (argc > 1) ? argv[1] : "/mnt/data1/models/Haru-122B-A10B-Preview-GGUF";
++    const char* env_dir = std::getenv("HARU_MODEL_DIR");
++    const std::string model_dir = (argc > 1) ? argv[1] : (env_dir ? env_dir : "");
++    if (model_dir.empty()) {
++        std::fprintf(stderr, "Usage: %s <model_dir> [quant] [--dump] (or set HARU_MODEL_DIR)\n", argv[0]);
++        return 1;
++    }
 +    const std::string quant = (argc > 2) ? argv[2] : "NVFP4";
 +    const bool dump_ref = (argc > 3 && std::string(argv[3]) == "--dump");
 +
@@ -6776,10 +6945,10 @@ index 000000000..e284d4744
 +}
 diff --git a/engine/src/haru/haru_m3_test.cpp b/engine/src/haru/haru_m3_test.cpp
 new file mode 100644
-index 000000000..7c0684e2b
+index 000000000..f398ce073
 --- /dev/null
 +++ b/engine/src/haru/haru_m3_test.cpp
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,145 @@
 +// src/haru/haru_m3_test.cpp - Standalone C++/CUDA VibeVoiceCodec verification & benchmark (zero PyTorch).
 +#include "strata/haru/config.hpp"
 +#include "strata/haru/device_policy.hpp"
@@ -6789,6 +6958,7 @@ index 000000000..7c0684e2b
 +#include <chrono>
 +#include <cmath>
 +#include <cstdio>
++#include <cstdlib>
 +#include <fstream>
 +#include <string>
 +#include <vector>
@@ -6801,7 +6971,12 @@ index 000000000..7c0684e2b
 +}
 +
 +int main(int argc, char** argv) {
-+    const std::string model_dir = (argc > 1) ? argv[1] : "/mnt/data1/models/Haru-122B-A10B-Preview-GGUF";
++    const char* env_dir = std::getenv("HARU_MODEL_DIR");
++    const std::string model_dir = (argc > 1) ? argv[1] : (env_dir ? env_dir : "");
++    if (model_dir.empty()) {
++        std::fprintf(stderr, "Usage: %s <model_dir> [--dump] (or set HARU_MODEL_DIR)\n", argv[0]);
++        return 1;
++    }
 +    const bool dump_ref = (argc > 2 && std::string(argv[2]) == "--dump");
 +
 +    std::string err;
@@ -6921,10 +7096,10 @@ index 000000000..7c0684e2b
 +}
 diff --git a/engine/src/haru/json_min.hpp b/engine/src/haru/json_min.hpp
 new file mode 100644
-index 000000000..9e97b13c8
+index 000000000..e6f4b4526
 --- /dev/null
 +++ b/engine/src/haru/json_min.hpp
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,291 @@
 +// src/haru/json_min.hpp - Minimal zero-dependency JSON DOM parser for config.json and safetensors headers.
 +#pragma once
 +
@@ -7031,6 +7206,26 @@ index 000000000..9e97b13c8
 +        return false;
 +    }
 +
++    bool parse_hex4(unsigned& cp, std::string& err) {
++        if (pos_ + 4 > s_.size()) {
++            err = "short unicode escape";
++            return false;
++        }
++        cp = 0;
++        for (int i = 0; i < 4; ++i) {
++            const char h = s_[pos_++];
++            cp <<= 4;
++            if (h >= '0' && h <= '9') cp |= static_cast<unsigned>(h - '0');
++            else if (h >= 'a' && h <= 'f') cp |= static_cast<unsigned>(h - 'a' + 10);
++            else if (h >= 'A' && h <= 'F') cp |= static_cast<unsigned>(h - 'A' + 10);
++            else {
++                err = "bad hex in \\u escape";
++                return false;
++            }
++        }
++        return true;
++    }
++
 +    bool parse_string(std::string& out, std::string& err) {
 +        if (pos_ >= s_.size() || s_[pos_] != '"') {
 +            err = "expected '\"'";
@@ -7057,28 +7252,30 @@ index 000000000..9e97b13c8
 +                    case 'r': out.push_back('\r'); break;
 +                    case 't': out.push_back('\t'); break;
 +                    case 'u': {
-+                        if (pos_ + 4 > s_.size()) {
-+                            err = "short unicode escape";
-+                            return false;
-+                        }
 +                        unsigned cp = 0;
-+                        for (int i = 0; i < 4; ++i) {
-+                            char h = s_[pos_++];
-+                            cp <<= 4;
-+                            if (h >= '0' && h <= '9') cp |= (h - '0');
-+                            else if (h >= 'a' && h <= 'f') cp |= (h - 'a' + 10);
-+                            else if (h >= 'A' && h <= 'F') cp |= (h - 'A' + 10);
-+                            else {
-+                                err = "bad hex in \\u escape";
-+                                return false;
-+                            }
++                        if (!parse_hex4(cp, err)) return false;
++                        // UTF-16 surrogate pair (e.g. an emoji): 😀 -> one 4-byte UTF-8 code point.
++                        if (cp >= 0xD800 && cp <= 0xDBFF && pos_ + 6 <= s_.size() && s_[pos_] == '\\' &&
++                            s_[pos_ + 1] == 'u') {
++                            const size_t save = pos_;
++                            pos_ += 2;
++                            unsigned lo = 0;
++                            if (!parse_hex4(lo, err)) return false;
++                            if (lo >= 0xDC00 && lo <= 0xDFFF) cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
++                            else pos_ = save;   // not a low surrogate: re-read it as its own escape
 +                        }
++                        if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xFFFD;   // lone surrogate: not encodable in UTF-8
 +                        if (cp < 0x80) out.push_back(static_cast<char>(cp));
 +                        else if (cp < 0x800) {
 +                            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
 +                            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-+                        } else {
++                        } else if (cp < 0x10000) {
 +                            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
++                            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
++                            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
++                        } else {
++                            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
++                            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
 +                            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
 +                            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
 +                        }
@@ -7540,10 +7737,10 @@ index 000000000..9b54f1338
 +}  // namespace strata::haru
 diff --git a/engine/src/haru/vibevoice_codec.cu b/engine/src/haru/vibevoice_codec.cu
 new file mode 100644
-index 000000000..f6950bfca
+index 000000000..059fc4d38
 --- /dev/null
 +++ b/engine/src/haru/vibevoice_codec.cu
-@@ -0,0 +1,954 @@
+@@ -0,0 +1,985 @@
 +// src/haru/vibevoice_codec.cu - Pure C++/CUDA VibeVoice causal acoustic codec (zero PyTorch, zero cuDNN).
 +#include "strata/haru/vibevoice_codec.hpp"
 +
@@ -8010,6 +8207,12 @@ index 000000000..f6950bfca
 +        if (!tmp.empty()) latent_bias_ = tmp[0];
 +    }
 +
++    if (cfg.encoder_depths.size() != cfg.ratios.size() + 1 ||
++        cfg.decoder_depths.size() != cfg.ratios.size() + 1) {
++        err = "VibeVoiceCodec config mismatch: encoder_depths/decoder_depths must have size ratios.size() + 1";
++        return false;
++    }
++
 +    auto load_conv1d = [&](const std::string& p, int c_in, int c_out, int K, int S, Conv1dLayer& L) -> bool {
 +        L.c_in = c_in;
 +        L.c_out = c_out;
@@ -8018,8 +8221,14 @@ index 000000000..f6950bfca
 +        L.context = K - S;
 +        std::vector<uint16_t> w_raw;
 +        if (!st.read_f16(p + ".weight", w_raw, err)) return false;
++        const size_t exp_w = (size_t)c_out * (size_t)c_in * (size_t)K;
++        if (w_raw.size() != exp_w) {
++            err = p + ".weight size mismatch: got " + std::to_string(w_raw.size()) + ", expected " +
++                  std::to_string(exp_w);
++            return false;
++        }
 +        // PyTorch [c_out, c_in, K] -> [c_out, K * c_in]
-+        std::vector<uint16_t> w_t((size_t)c_out * K * c_in);
++        std::vector<uint16_t> w_t(exp_w);
 +        for (int o = 0; o < c_out; ++o) {
 +            for (int ci = 0; ci < c_in; ++ci) {
 +                for (int k = 0; k < K; ++k) {
@@ -8043,8 +8252,14 @@ index 000000000..f6950bfca
 +        const int K = 2 * S;
 +        std::vector<uint16_t> w_raw;
 +        if (!st.read_f16(p + ".weight", w_raw, err)) return false;
++        const size_t exp_w = (size_t)K * (size_t)c_out * (size_t)c_in;
++        if (w_raw.size() != exp_w) {
++            err = p + ".weight size mismatch: got " + std::to_string(w_raw.size()) + ", expected " +
++                  std::to_string(exp_w);
++            return false;
++        }
 +        // PyTorch [c_in, c_out, 2*S] -> [2*S * c_out, c_in]
-+        std::vector<uint16_t> w_t((size_t)K * c_out * c_in);
++        std::vector<uint16_t> w_t(exp_w);
 +        for (int ci = 0; ci < c_in; ++ci) {
 +            for (int co = 0; co < c_out; ++co) {
 +                for (int k = 0; k < K; ++k) {
@@ -8067,8 +8282,14 @@ index 000000000..f6950bfca
 +        if (!upload_st_f32(st, p + ".norm.weight", &B.norm_w, vram_bytes_, err)) return false;
 +        std::vector<uint16_t> dw_raw;
 +        if (!st.read_f16(p + ".conv.weight", dw_raw, err)) return false;
++        const size_t exp_dw = (size_t)7 * (size_t)dim;
++        if (dw_raw.size() != exp_dw) {
++            err = p + ".conv.weight size mismatch: got " + std::to_string(dw_raw.size()) + ", expected " +
++                  std::to_string(exp_dw);
++            return false;
++        }
 +        // [dim, 1, 7] -> [7, dim]
-+        std::vector<uint16_t> dw_t((size_t)7 * dim);
++        std::vector<uint16_t> dw_t(exp_dw);
 +        for (int c = 0; c < dim; ++c) {
 +            for (int k = 0; k < 7; ++k) dw_t[(size_t)k * dim + c] = dw_raw[(size_t)c * 7 + k];
 +        }
@@ -8185,6 +8406,8 @@ index 000000000..f6950bfca
 +
 +bool VibeVoiceCodec::ensure_workspace(int max_frames, std::string& err) {
 +    if (max_frames <= ws_max_frames_) return true;
++    ws_max_frames_ = 0;
++    ws_buf_elems_ = 0;
 +    // Reallocating workspace invalidates any captured T=1 graphs referencing old buffer addresses.
 +    if (enc_graph_) { cudaGraphExecDestroy(enc_graph_); enc_graph_ = nullptr; }
 +    if (dec_graph_) { cudaGraphExecDestroy(dec_graph_); dec_graph_ = nullptr; }
@@ -8365,7 +8588,12 @@ index 000000000..f6950bfca
 +    float* d_in = nullptr;
 +    float* d_out = nullptr;
 +    VC_CK_CUDA(cudaMalloc(&d_in, (size_t)used_chunk * frame_samples_ * sizeof(float)), err);
-+    VC_CK_CUDA(cudaMalloc(&d_out, (size_t)used_chunk * cfg_.latent_dim * sizeof(float)), err);
++    cudaError_t e_out = cudaMalloc(&d_out, (size_t)used_chunk * cfg_.latent_dim * sizeof(float));
++    if (e_out != cudaSuccess) {
++        cudaFree(d_in);
++        err = std::string("CUDA error: ") + cudaGetErrorString(e_out);
++        return false;
++    }
 +
 +    out_latents.resize((size_t)total_frames * cfg_.latent_dim);
 +    std::vector<float> chunk_pad((size_t)used_chunk * frame_samples_, 0.0f);
@@ -8850,10 +9078,10 @@ index 000000000..73f422f7a
 +}  // namespace strata::haru
 diff --git a/engine/src/haru/ws_server.cpp b/engine/src/haru/ws_server.cpp
 new file mode 100644
-index 000000000..8bacabd7d
+index 000000000..eedb3679a
 --- /dev/null
 +++ b/engine/src/haru/ws_server.cpp
-@@ -0,0 +1,464 @@
+@@ -0,0 +1,473 @@
 +// src/haru/ws_server.cpp - Zero-dependency POSIX HTTP + RFC 6455 WebSocket server for strata-haru.
 +#include "strata/haru/ws_server.hpp"
 +
@@ -9142,7 +9370,8 @@ index 000000000..8bacabd7d
 +
 +        auto find_hdr = [&](const std::string& name) -> std::string {
 +            std::string lower_name = name;
-+            std::transform(lower_name.begin(), lower_name.end(), lower_name.begin(), ::tolower);
++            std::transform(lower_name.begin(), lower_name.end(), lower_name.begin(),
++                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 +            std::istringstream iss(header_part);
 +            std::string line;
 +            std::getline(iss, line);
@@ -9151,7 +9380,8 @@ index 000000000..8bacabd7d
 +                size_t col = line.find(':');
 +                if (col == std::string::npos) continue;
 +                std::string k = line.substr(0, col);
-+                std::transform(k.begin(), k.end(), k.begin(), ::tolower);
++                std::transform(k.begin(), k.end(), k.begin(),
++                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 +                if (k == lower_name) {
 +                    size_t v0 = col + 1;
 +                    while (v0 < line.size() && line[v0] == ' ') ++v0;
@@ -9159,6 +9389,15 @@ index 000000000..8bacabd7d
 +                }
 +            }
 +            return {};
++        };
++        // Issue #43: a browser Origin must match Host. Guards the WebSocket (CSWSH) and the reference upload, which a
++        // cross-site page could otherwise POST as a CORS "simple request" (text/plain, no preflight) to swap the voice.
++        auto origin_allowed = [&]() -> bool {
++            const std::string origin = find_hdr("Origin");
++            const std::string host_hdr = find_hdr("Host");
++            if (origin.empty()) return true;   // non-browser clients
++            if (host_hdr.empty()) return false;
++            return origin == "http://" + host_hdr || origin == "https://" + host_hdr;
 +        };
 +
 +        if (method == "GET" && path == "/") {
@@ -9177,6 +9416,11 @@ index 000000000..8bacabd7d
 +            continue;
 +        }
 +        if (method == "POST" && path == "/api/reference") {
++            if (!origin_allowed()) {
++                send_http(cfd, 403, "Forbidden", "text/plain", "forbidden origin");
++                ::close(cfd);
++                continue;
++            }
 +            size_t content_len = std::strtoull(find_hdr("Content-Length").c_str(), nullptr, 10);
 +            if (content_len > 32 * 1024 * 1024) {
 +                send_http(cfd, 413, "Payload Too Large", "text/plain", "reference too large");
@@ -9203,17 +9447,10 @@ index 000000000..8bacabd7d
 +            continue;
 +        }
 +        if (method == "GET" && path == "/api/chat") {
-+            // Issue #43: validate Origin header against Host to mitigate Cross-Site WebSocket Hijacking (CSWSH).
-+            std::string origin = find_hdr("Origin");
-+            std::string host_hdr = find_hdr("Host");
-+            if (!origin.empty() && !host_hdr.empty()) {
-+                const std::string allowed_http = "http://" + host_hdr;
-+                const std::string allowed_https = "https://" + host_hdr;
-+                if (origin != allowed_http && origin != allowed_https) {
-+                    send_http(cfd, 403, "Forbidden", "text/plain", "forbidden origin");
-+                    ::close(cfd);
-+                    continue;
-+                }
++            if (!origin_allowed()) {
++                send_http(cfd, 403, "Forbidden", "text/plain", "forbidden origin");
++                ::close(cfd);
++                continue;
 +            }
 +            std::string ws_key = find_hdr("Sec-WebSocket-Key");
 +            if (ws_key.empty()) {
@@ -9319,7 +9556,7 @@ index 000000000..8bacabd7d
 +
 +}  // namespace strata::haru
 diff --git a/engine/src/kernels/cpu/native_expert.cpp b/engine/src/kernels/cpu/native_expert.cpp
-index d233c56d0..3e554c9ad 100644
+index d233c56d0..f17e56b78 100644
 --- a/engine/src/kernels/cpu/native_expert.cpp
 +++ b/engine/src/kernels/cpu/native_expert.cpp
 @@ -28,6 +28,9 @@
@@ -9410,7 +9647,18 @@ index d233c56d0..3e554c9ad 100644
  }  // namespace
  
  // STRATA_ACT_DUMP=<prefix> (research, off by default): the second moments of the vectors that enter the CPU experts, in the
-@@ -602,7 +665,8 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
+@@ -589,8 +652,9 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
+         return v && v[0] == '1' && v[1] == 0 && flavour_avx2() && !flavour_avx512();
+     }();
+     // only where ggml's dot runs today (below the #152 multi-token rule): with STRATA_IQ_MT_MIN=1 a lone token keeps the
++    const bool same_vma_up = (f.up_ptr == nullptr);
+     // multi-token kernel, so a token's rows still do not depend on how many tokens share its expert
+-    if (exact_one && nt == 1 && nt < native_gu_mt_min(f.gu_type) && avx2 && !cpu_avx512_ok() &&
++    if (same_vma_up && exact_one && nt == 1 && nt < native_gu_mt_min(f.gu_type) && avx2 && !cpu_avx512_ok() &&
+         (f.gu_type == 16 || f.gu_type == 17 || f.gu_type == 18 || f.gu_type == 21 || f.gu_type == 22)) {
+         static std::once_flag announced;
+         std::call_once(announced, [] { std::fprintf(stderr, "strata ab: GATE=STRATA_CPU_IQ_ALL_EXACT1 active=1\n"); });
+@@ -602,16 +666,18 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
      // (x512_bench), the same output.  Where the multi-token rule (#152) already sends one token to the multi-token kernel
      // (STRATA_IQ_MT_MIN=1) that stays; STRATA_NO_IQ512X1=1 turns this off; the first use checks the bits against this ggml.
      static const bool x512_one = avx512 && iq512_gather_on() && std::getenv("STRATA_NO_IQ512X1") == nullptr;
@@ -9419,31 +9667,41 @@ index d233c56d0..3e554c9ad 100644
 +    if (x512_one && nt == 1 && nt < native_gu_mt_min(f.gu_type) && no_scale && (f.gu_type == 18 || f.gu_type == 21) &&
          x512_one_ok(f.gu_type)) {
          const int n1 = (int) f.n_embd;
++        const uint8_t* const up_base = native_up_base(f, blob);
          float g[64], u[64];
-@@ -621,7 +685,7 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
+         float* gp[1] = {g};
+         float* up[1] = {u};
+         for (int c0 = r0; c0 < r1; c0 += 64) {
+             const int c1 = std::min(r1, c0 + 64);
+             iq512x_rows(f.gu_type, blob + (size_t) c0 * f.gu_row, f.gu_row, n1, act, 1, gp, 0, c1 - c0);
+-            iq512x_rows(f.gu_type, blob + f.up_off + (size_t) c0 * f.gu_row, f.gu_row, n1, act, 1, up, 0, c1 - c0);
++            iq512x_rows(f.gu_type, up_base + (size_t) c0 * f.gu_row, f.gu_row, n1, act, 1, up, 0, c1 - c0);
+             for (int r = c0; r < c1; ++r) ff[0][r] = (g[r - c0] / (1.f + std::exp(-g[r - c0]))) * u[r - c0];
+         }
+         return;
+@@ -621,7 +687,7 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
      // at any number of tokens, checked once against this ggml.  STRATA_NO_IQ4XS512=1 keeps ggml's dot; STRATA_IQ4XS512_MIN=N: from N tokens on.
      static const bool iq4xs512 = avx512 && std::getenv("STRATA_NO_IQ4XS512") == nullptr;
      static const int iq4xs512_min = [] { const char* e = std::getenv("STRATA_IQ4XS512_MIN"); return e ? std::atoi(e) : 1; }();
 -    if (iq4xs512 && f.gu_type == 23 && nt >= iq4xs512_min && f.tail_off == 0 && iq512_reference_ok(23)) {
-+    if (iq4xs512 && f.gu_type == 23 && nt >= iq4xs512_min && no_scale && iq512_reference_ok(23)) {
++    if (same_vma_up && iq4xs512 && f.gu_type == 23 && nt >= iq4xs512_min && no_scale && iq512_reference_ok(23)) {
          iq512_reference_gu_rows(23, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
          return;
      }
-@@ -630,7 +694,7 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
+@@ -630,7 +696,7 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
      // once against this ggml).  Each token's rows are then what ggml's one-token dot gives it, whatever the group, instead of the 16-lane sums of the
      // default rows: different rounding (N), measured 1.27-1.34x the default rows at 2-3 tokens on Zen 4 and a loss at one token (so one token keeps ggml's dot).
      static const int fused_max = [] { const char* e = std::getenv("STRATA_IQ512_FUSED_MAX"); return e ? std::atoi(e) : 0; }();
 -    if (fused_max >= 2 && avx512 && nt >= 2 && nt <= fused_max && f.tail_off == 0 && f.gu_type > 0 && f.gu_type < 32) {
-+    if (fused_max >= 2 && avx512 && nt >= 2 && nt <= fused_max && no_scale && f.gu_type > 0 && f.gu_type < 32) {
++    if (same_vma_up && fused_max >= 2 && avx512 && nt >= 2 && nt <= fused_max && no_scale && f.gu_type > 0 && f.gu_type < 32) {
          static const unsigned fused_types = [] {
              unsigned m = 0;
              const char* e = std::getenv("STRATA_IQ512_FUSED_TYPES");
-@@ -661,12 +725,13 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
+@@ -661,19 +727,19 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
      static const bool kq512 = cpu_avx512_ok() && std::getenv("STRATA_NO_KQ512") == nullptr;
      static const int kq512_min = [] { const char* e = std::getenv("STRATA_KQ512_MIN"); return e ? std::atoi(e) : 8; }();
      static const bool kq512_gu_ok = kq512 && kq512_ok(12);   // (checked once: the check takes a mutex, and this runs on every pool thread for every row range)
 -    if (kq512_gu_ok && f.gu_type == 12 && nt >= kq512_min && (Arithmetic == NativeArithmetic::Default || flavour_avx2())) {
-+    const bool same_vma_up = (f.up_ptr == nullptr);
 +    if (same_vma_up && no_scale && kq512_gu_ok && f.gu_type == 12 && nt >= kq512_min && (Arithmetic == NativeArithmetic::Default || flavour_avx2())) {
          kq512_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
          return;
@@ -9454,7 +9712,33 @@ index d233c56d0..3e554c9ad 100644
          (Arithmetic == NativeArithmetic::Default || (flavour_avx2()))) {   // one token: ggml's own dot below (the same bits, less overhead)
          kq256_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
          return;
-@@ -710,7 +775,10 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
+     }
+     // The trellis types (TQ2_T / TQK6 / TQK7): Strata's own kernels (tq_cpu.hpp), for every group size - they decode
+     // a block once for all the tokens and give each token the same bits whatever the group (no #152 rule needed).
+-    if (tq_rows_own(f.gu_type)) {
++    if (same_vma_up && tq_rows_own(f.gu_type)) {
+         tq_gu_rows(tq_isa(), f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
+         return;
+     }
+@@ -681,7 +747,7 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
+     // it, as before (its rows would round differently).  Each kernel only for the formats it implements: falling
+     // through an empty switch would leave ff unwritten instead of falling back to ggml-cpu.
+     static const bool cpu512 = cpu_vnni_ok();
+-    if (nt >= mt_min && (iq512_supported(f.gu_type) || (!cpu512 && iq256_supported(f.gu_type)))) {
++    if (same_vma_up && nt >= mt_min && (iq512_supported(f.gu_type) || (!cpu512 && iq256_supported(f.gu_type)))) {
+         if (singleton_iq) {
+ #if defined(__x86_64__) || defined(_M_X64)
+             if (avx512 && flavour_avx2() &&
+@@ -702,7 +768,7 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
+             }
+         }
+     }
+-    if (!singleton_iq && avx1 && nt >= mt_min && iq128_supported(f.gu_type)) {
++    if (same_vma_up && !singleton_iq && avx1 && nt >= mt_min && iq128_supported(f.gu_type)) {
+         iq128_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
+         return;
+     }
+@@ -710,7 +776,10 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
      // NVFP4: the per-expert global scales from the blob's tail (1 and 1 otherwise). s_down goes on the down output:
      // folded into up it left the hidden near 1e-5, whose Q8_0 block scale is an FP16 subnormal (expert error 2-12%)
      float sg = 1.f, su = 1.f;
@@ -9466,7 +9750,7 @@ index d233c56d0..3e554c9ad 100644
          float tail[4];
          std::memcpy(tail, blob + f.tail_off, sizeof tail);
          sg = tail[0];
-@@ -719,17 +787,18 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
+@@ -719,17 +788,18 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
      // NVFP4 in 512-bit lanes: ggml's arithmetic, blocks decoded once per window; 1.8x at one token, 3.7x at seven
      // (nvfp4_avx512_parity). STRATA_NO_NVFP4_512 falls back to ggml-cpu.
      static const bool nvfp4_512 = cpu_avx512_ok() && std::getenv("STRATA_NO_NVFP4_512") == nullptr;
@@ -9487,7 +9771,7 @@ index d233c56d0..3e554c9ad 100644
      const Tr dot = traits(f.gu_type);
      // BW-G: the weights a few rows ahead are requested while this row is computed (row_prefetch.hpp); the same bits
      const int pf_rows = row_pf_bytes() > 0 ? (int) ((size_t) (row_pf_bytes() + (int) f.gu_row - 1) / f.gu_row) : 0;
-@@ -737,11 +806,11 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
+@@ -737,11 +807,11 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
      if (pf_rows > 0 && row_pf_prologue() != 0)
          for (int k = 0; k < pf_rows && r0 + k < r1; ++k) {
              row_prefetch_range(blob + (size_t) (r0 + k) * f.gu_row, f.gu_row, pf_hint);
@@ -9501,11 +9785,16 @@ index d233c56d0..3e554c9ad 100644
          if (pf_rows > 0 && r + pf_rows < r1) {
              row_prefetch_range(gr + (size_t) pf_rows * f.gu_row, f.gu_row, pf_hint);
              row_prefetch_range(ur + (size_t) pf_rows * f.gu_row, f.gu_row, pf_hint);
-@@ -777,56 +846,59 @@ void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void*
-         tq_rows(tq_isa(), f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
+@@ -773,60 +843,63 @@ void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void*
+     // Both multi-token kernels below are /arch:AVX2 translation units (kq_avx2.cpp and iq_avx2.cpp),
+     // so a CPU without AVX2 has to reach ggml-cpu's vec_dot instead - same reasoning as the gate/up
+     // rows above, where `avx512` tested cpu_avx512_ok() and `avx2` did not.
++    const uint8_t* const down_base = native_down_base(f, blob);
+     if (tq_rows_own(f.d_type)) {   // the trellis types, as in native_gu_rows
+-        tq_rows(tq_isa(), f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
++        tq_rows(tq_isa(), f.d_type, down_base, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
          return;
      }
-+    const uint8_t* const down_base = native_down_base(f, blob);
 +    const bool no_scale_d = (f.tail_off == 0 && !f.has_direct_scales);
      // BW-4: Q5_1 / Q8_0 down rows in 256-bit VNNI lanes with the weights decoded once per row (kq_avx512.cpp), bit-exact (kq512_ok), as the Q4_K gate/up rows in native_gu_rows
      static const bool kq512 = cpu_avx512_ok() && std::getenv("STRATA_NO_KQ512") == nullptr;
@@ -9575,7 +9864,7 @@ index d233c56d0..3e554c9ad 100644
          return;
      }
      const Tr dot = traits(f.d_type);
-@@ -834,9 +906,9 @@ void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void*
+@@ -834,9 +907,9 @@ void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void*
      const int pf_hint = row_pf_hint();
      if (pf_rows > 0 && row_pf_prologue() != 0)
          for (int k = 0; k < pf_rows && r0 + k < r1; ++k)
@@ -9588,7 +9877,7 @@ index d233c56d0..3e554c9ad 100644
          for (int t = 0; t < nt; ++t) {
              float s = 0.f;
 diff --git a/engine/src/kernels/cpu/nvfp4_avx2.cpp b/engine/src/kernels/cpu/nvfp4_avx2.cpp
-index 3ffc581f1..c4138060e 100644
+index 3ffc581f1..120899812 100644
 --- a/engine/src/kernels/cpu/nvfp4_avx2.cpp
 +++ b/engine/src/kernels/cpu/nvfp4_avx2.cpp
 @@ -15,6 +15,7 @@
@@ -10050,6 +10339,15 @@ index 3ffc581f1..c4138060e 100644
      }
  }
  
+@@ -158,7 +493,7 @@ inline void slices(int nt, F&& run) {
+ 
+ }  // namespace
+ 
+-bool nvfp4_256_fits(int n) { return n % QK_NVFP4 == 0 && n / QK_NVFP4 <= kMaxBlocks; }
++bool nvfp4_256_fits(int n) { return n > 0 && n % QK_NVFP4 == 0 && n / QK_NVFP4 <= kMaxBlocks; }
+ 
+ void nvfp4_256_gu_rows(const uint8_t* blob, size_t gu_row, size_t up_off, int n, const void* const* act, int nt,
+                        float* const* ff, int r0, int r1, float s_gate, float s_up) {
 @@ -166,14 +501,32 @@ void nvfp4_256_gu_rows(const uint8_t* blob, size_t gu_row, size_t up_off, int n,
          const Acts a(act + t0, w, n / QK_NVFP4);
          float* const* f = ff + t0;
@@ -10151,10 +10449,10 @@ index 3ffc581f1..c4138060e 100644
 +
  }  // namespace strata::kernels::cpu
 diff --git a/engine/src/kernels/cpu/nvfp4_avx512.cpp b/engine/src/kernels/cpu/nvfp4_avx512.cpp
-index 3353c2ada..783fd5528 100644
+index 3353c2ada..1b6c68341 100644
 --- a/engine/src/kernels/cpu/nvfp4_avx512.cpp
 +++ b/engine/src/kernels/cpu/nvfp4_avx512.cpp
-@@ -80,12 +80,14 @@ inline __m512 sub_scales(const uint8_t* d) {
+@@ -80,12 +80,13 @@ inline __m512 sub_scales(const uint8_t* d) {
  
  // Per token and block, the activation's scales as lanes: 0-7 -> the first Q8_0 block's d (sub-blocks 0, 1),
  // 8-15 -> the second's (sub-blocks 2, 3). Built once per call, reused by every row.
@@ -10165,15 +10463,97 @@ index 3353c2ada..783fd5528 100644
      const block_q8_0* y[7] = {};
      __m512 dy[7 * kMaxBlocks];                                         // [t * nb + ib]; on the stack, no allocation
      Acts(const void* const* act, int nt_, int nb_) : nt(nt_), nb(nb_) {
-+        if (nt > 7) nt = 7;
-+        if (nb > kMaxBlocks) nb = kMaxBlocks;
++        if (nt < 0 || nt > 7 || nb < 0 || nb > kMaxBlocks) std::abort();
          for (int t = 0; t < nt; ++t) {
              y[t] = (const block_q8_0*) act[t];
              for (int ib = 0; ib < nb; ++ib) {
+@@ -149,7 +150,7 @@ void dot_rows(const uint8_t* w, size_t row_bytes, const Acts& a, float* const* o
+ 
+ }  // namespace
+ 
+-bool nvfp4_512_fits(int n) { return n % QK_NVFP4 == 0 && n / QK_NVFP4 <= kMaxBlocks; }
++bool nvfp4_512_fits(int n) { return n > 0 && n % QK_NVFP4 == 0 && n / QK_NVFP4 <= kMaxBlocks; }
+ 
+ // Windows wider than 7 run in balanced slices of at most 7: at 8 the accumulators no longer fit beside the loads and
+ // MSVC spills (measured 0.32 ms for 8 tokens against 2 x 0.13 for 4 + 4).
 diff --git a/engine/src/kernels/cpu/pool.cpp b/engine/src/kernels/cpu/pool.cpp
-index a6ba48440..1ad152137 100644
+index a6ba48440..55ce99026 100644
 --- a/engine/src/kernels/cpu/pool.cpp
 +++ b/engine/src/kernels/cpu/pool.cpp
+@@ -705,7 +705,7 @@ void ExpertPool::diag(std::FILE* f) const {
+              done = done_.load();
+     // CBA: this summed-slices branch is never run by a test (it needs a diag call mid-phase), it is a trivial sum, a mid-phase
+     // diag test if it ever misreports
+-    if (numa_n_ > 0 && mode_ >= 5) {   // a split native batch never writes head_/done_: the slices' sums instead
++    if (numa_phase()) {   // a split native batch never writes head_/done_: the slices' sums instead
+         claimed = total = done = 0;
+         for (int k = 0; k < numa_n_; ++k) {
+             const uint64_t sh = nsync_[(size_t) k].head.load();
+@@ -721,7 +721,7 @@ void ExpertPool::diag(std::FILE* f) const {
+     if (numa_n_ > 0) std::fprintf(f, "  expert pool NUMA slices:%s\n", numa_counters().c_str());
+     std::fprintf(f, "  expert pool threads:");
+     for (int i = 0; i < n_; ++i) {
+-        const int32_t s = wstate_[(size_t) i].load();
++        const int32_t s = wstate_[(size_t) i].state.load();
+         if (s == kParked) std::fprintf(f, " w%d=parked", i);
+         else if (s == kSleeping) std::fprintf(f, " w%d=sleeping", i);
+         else if (s == kBetween) std::fprintf(f, " w%d=draining", i);
+@@ -842,8 +842,8 @@ ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, PoolAffinity af
+     if (n_ < 1) n_ = 1;
+     scratch_.resize((size_t) n_);
+     dg_w_.reset(new DiagW[(size_t) n_ + 1]);
+-    wstate_.reset(new std::atomic<int32_t>[(size_t) n_]);
+-    for (int i = 0; i < n_; ++i) wstate_[(size_t) i].store(kParked);
++    wstate_.reset(new WorkerState[(size_t) n_]);
++    for (int i = 0; i < n_; ++i) wstate_[(size_t) i].state.store(kParked);
+     hstate_ms_.store(now_ms());
+     g_diag_pool.store(this);
+     strata::core::diag_pool_fn().store(&diag_active_pool);
+@@ -1034,27 +1034,27 @@ void ExpertPool::worker(int id) {
+             }
+             if (std::chrono::steady_clock::now() - parked_at < spin_before_sleep_) continue;
+             std::unique_lock<std::mutex> lk(sleep_mu_);
+-            wstate_[(size_t) id].store(kSleeping, std::memory_order_relaxed);
++            wstate_[(size_t) id].state.store(kSleeping, std::memory_order_relaxed);
+             sleepers_.fetch_add(1, std::memory_order_seq_cst);
+             sleep_cv_.wait(lk, [&] {
+                 return epoch_.load(std::memory_order_seq_cst) != seen || stop_.load(std::memory_order_relaxed);
+             });
+             sleepers_.fetch_sub(1, std::memory_order_relaxed);
+-            wstate_[(size_t) id].store(kParked, std::memory_order_relaxed);
++            wstate_[(size_t) id].state.store(kParked, std::memory_order_relaxed);
+         }
+         if (stop_.load(std::memory_order_acquire)) return;
+         // acquire: the batch this epoch published (`head`, and the description before it) is visible from here
+         seen = epoch_.load(std::memory_order_acquire);
+-        if (diag_pool_on() && mode_ >= 5)
++        if (diag_pool_on() && (mode_ == 5 || mode_ == 6 || mode_ == 7))
+             dg_w_[(size_t) id].wake.fetch_add(now_ns() - dg_pub_ns_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+         parked_of(id).fetch_sub(1, std::memory_order_acq_rel);   // leaving the park
+ 
+         // Drain: one claim per iteration, so a slow worker takes fewer experts and a fast one takes more.
+         // Every job is the same size (all experts are 1,382,400 bytes), so there is nothing to schedule.  Only
+         // this epoch's jobs: if the host has already moved on, the claims fail and the worker parks again.
+-        wstate_[(size_t) id].store(kBetween, std::memory_order_relaxed);
++        wstate_[(size_t) id].state.store(kBetween, std::memory_order_relaxed);
+         drain(id, scratch_[(size_t) id], seen);
+-        wstate_[(size_t) id].store(kParked, std::memory_order_relaxed);
++        wstate_[(size_t) id].state.store(kParked, std::memory_order_relaxed);
+         parked_of(id).fetch_add(1, std::memory_order_acq_rel);   // back at the park
+     }
+ }
+@@ -1204,9 +1204,9 @@ void ExpertPool::drain(int id, ExpertScratch& scratch, uint32_t epoch) {
+         if (!sliced) ci = claim(epoch);
+         if (ci < 0) break;
+         const uint32_t i = (uint32_t) ci;
+-        const bool dg_task = diag_pool_on() && mode_ >= 5;
++        const bool dg_task = diag_pool_on() && (mode_ == 5 || mode_ == 6 || mode_ == 7);
+         const int64_t dg_t0 = dg_task ? now_ns() : 0;
+-        if (id >= 0) wstate_[(size_t) id].store(ci, std::memory_order_relaxed);
++        if (id >= 0) wstate_[(size_t) id].state.store(ci, std::memory_order_relaxed);
+         else { hstate_.store(ci, std::memory_order_relaxed); hstate_ms_.store(now_ms(), std::memory_order_relaxed); }
+         if (mode_ == 0) {
+             const ExpertJob& j = jobs_[i];
 @@ -1245,13 +1245,13 @@ void ExpertPool::drain(int id, ExpertScratch& scratch, uint32_t epoch) {
                  const NativeFmt* const nfmt = mjobs_[e].fmt != nullptr ? mjobs_[e].fmt : nfmt_;   // 149-cold: same types and rows
                  if (mode_ == 5 && q2_native_kernels(nfmt->gu_type)) {
@@ -10218,7 +10598,15 @@ index a6ba48440..1ad152137 100644
      const void* hq[MAXT];
      for (int t = 0; t < mjobs_[e].nt; ++t) hq[t] = sb.hq[t];
      if (narithmetic_ == NativeArithmetic::WindowInvariant)
-@@ -1471,8 +1471,19 @@ void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs
+@@ -1366,6 +1366,7 @@ void ExpertPool::run_range(int n_tasks, void (*fn)(void*, int), void* ctx) {
+     range_fn_ = fn;
+     range_ctx_ = ctx;
+     run_phase(8, n_tasks);
++    mode_ = 0;
+ }
+ 
+ void ExpertPool::run_phase(int mode, int n_tasks) {
+@@ -1471,8 +1472,19 @@ void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs
          if (dep_on_ && numa_n_ == 0 && n_ > 1 && !q2_native_kernels(f.gu_type) && !q2_native_kernels(f.d_type)) {
              // BW-G (STRATA_POOL_DEP=1): the whole layer call as one batch, no barrier between the phases (DepExpert, pool.hpp)
              const int per_phase = phase_tasks((int64_t) nb * f.n_ff);
@@ -10239,7 +10627,7 @@ index a6ba48440..1ad152137 100644
              dep_k_dn_ = (std::max)(1, (std::min)((int) f.n_embd, (phase_tasks((int64_t) nb * f.n_embd) + nb - 1) / nb));
              for (int e = 0; e < nb; ++e) {
                  dep_[(size_t) e].gu_left.store(dep_k_gu_, std::memory_order_relaxed);
-@@ -1490,10 +1501,12 @@ void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs
+@@ -1490,10 +1502,12 @@ void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs
          const auto a = std::chrono::steady_clock::now();
          run_phase(5, mtasks_);
          const auto b = std::chrono::steady_clock::now();
@@ -11068,10 +11456,10 @@ index 000000000..95b1b07f1
 +}
 diff --git a/engine/src/qwen35/host_huge_alloc.hpp b/engine/src/qwen35/host_huge_alloc.hpp
 new file mode 100644
-index 000000000..327636e0c
+index 000000000..20c044d48
 --- /dev/null
 +++ b/engine/src/qwen35/host_huge_alloc.hpp
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,176 @@
 +#pragma once
 +
 +#include <cstddef>
@@ -11139,24 +11527,21 @@ index 000000000..327636e0c
 +                const uintptr_t aligned_addr = (raw_addr + (kHuge - 1)) & ~(kHuge - 1);
 +                const size_t lead = static_cast<size_t>(aligned_addr - raw_addr);
 +                const size_t trail = req - lead - mapped_bytes;
-+                bool trim_ok = true;
-+                if (lead > 0 && ::munmap(raw, lead) != 0) trim_ok = false;
-+                if (trail > 0 && ::munmap(reinterpret_cast<void*>(aligned_addr + mapped_bytes), trail) != 0) trim_ok = false;
-+                if (!trim_ok) {
-+                    // Fallback: track full original region so destructor munmaps everything cleanly.
-+                    ptr_ = static_cast<uint8_t*>(raw);
-+                    bytes_ = bytes;
-+                    mapped_bytes_ = req;
-+                    kind_ = Kind::Mmap;
-+                    return true;
++                uintptr_t base = raw_addr;
++                size_t len = req;
++                if (lead > 0 && ::munmap(raw, lead) == 0) {
++                    base = aligned_addr;
++                    len -= lead;
 +                }
-+                void* p = reinterpret_cast<void*>(aligned_addr);
++                if (trail > 0 && ::munmap(reinterpret_cast<void*>(aligned_addr + mapped_bytes), trail) == 0) {
++                    len -= trail;
++                }
 +                // Defer MADV_HUGEPAGE until after population (advise_hugepage_post_populate): on Linux distros
 +                // where transparent_hugepage/defrag=[madvise] (Ubuntu default), upfront MADV_HUGEPAGE on a 44 GiB
 +                // arena forces synchronous direct compaction on every 2 MiB page fault (>50% PSI -> systemd-oomd kill).
-+                ptr_ = static_cast<uint8_t*>(p);
++                ptr_ = reinterpret_cast<uint8_t*>(base);
 +                bytes_ = bytes;
-+                mapped_bytes_ = mapped_bytes;
++                mapped_bytes_ = len;
 +                kind_ = Kind::Mmap;
 +                return true;
 +            }
@@ -11463,7 +11848,7 @@ index 000000000..5237046d4
 +
 +}  // namespace strata::qwen35::hot_cache
 diff --git a/engine/src/qwen35/q36_engine.cu b/engine/src/qwen35/q36_engine.cu
-index 2318ee27c..adcf26212 100644
+index 2318ee27c..e89cc5820 100644
 --- a/engine/src/qwen35/q36_engine.cu
 +++ b/engine/src/qwen35/q36_engine.cu
 @@ -20,6 +20,7 @@
@@ -12653,7 +13038,7 @@ index 2318ee27c..adcf26212 100644
      }
      /// y [T][n_out] = W [n_out][n_in] (f32) x [T][n_in]: a decode batch on the warp-per-row kernel, a prompt chunk on
      /// cuBLAS's FP32 GEMM (the router and the GDN alpha / beta stay in FP32, as llama.cpp keeps them).
-@@ -1690,101 +2328,659 @@ struct Engine {
+@@ -1690,101 +2328,715 @@ struct Engine {
          if (T > kGemmT) k_to_f16<<<grid1((int64_t) n * T), kThreads, 0, st>>>(xin, x16, (int64_t) n * T);
          else quant(xin, n, T, q);
      }
@@ -12839,6 +13224,8 @@ index 2318ee27c..adcf26212 100644
 +    cudaEvent_t ev_p_h2d_done[2] = {nullptr, nullptr};
 +    cudaEvent_t ev_p_comp_done[2] = {nullptr, nullptr};
 +    uint8_t* p_stream_buf[2] = {nullptr, nullptr};
++    uint8_t* h_peer_stream_pin[2] = {nullptr, nullptr};
++    bool p_h2d_pending[2] = {false, false};
 +    size_t p_stream_buf_stride = 0;
 +    int32_t* p_ids = nullptr;
 +
@@ -12925,10 +13312,14 @@ index 2318ee27c..adcf26212 100644
 +        int cur_d = -1;
 +        if (cudaGetDevice(&cur_d) != cudaSuccess) cur_d = -1;
 +        if (cudaSetDevice(dev_peer) == cudaSuccess) {
++            if (p_h2d_st) (void) cudaStreamSynchronize(p_h2d_st);
++            if (pst) (void) cudaStreamSynchronize(pst);
 +            for (int b = 0; b < 2; ++b) {
 +                if (p_stream_buf[b]) { cudaFree(p_stream_buf[b]); p_stream_buf[b] = nullptr; }
++                if (h_peer_stream_pin[b]) { cudaFreeHost(h_peer_stream_pin[b]); h_peer_stream_pin[b] = nullptr; }
 +                if (ev_p_h2d_done[b]) { cudaEventDestroy(ev_p_h2d_done[b]); ev_p_h2d_done[b] = nullptr; }
 +                if (ev_p_comp_done[b]) { cudaEventDestroy(ev_p_comp_done[b]); ev_p_comp_done[b] = nullptr; }
++                p_h2d_pending[b] = false;
 +            }
 +            if (p_ids) { cudaFree(p_ids); p_ids = nullptr; }
 +            if (p_h2d_st) { cudaStreamDestroy(p_h2d_st); p_h2d_st = nullptr; }
@@ -13056,7 +13447,7 @@ index 2318ee27c..adcf26212 100644
 +            stream_pf_state = -1;
 +            return false;
 +        }
-+        if (dev_peer < 0 || !pst || !p_xq || !p_moe_out || !p_eparts || !p_ewts || !p_escr || !host_blobs_pinned) {
++        if (dev_peer < 0 || !pst || !p_xq || !p_moe_out || !p_eparts || !p_ewts || !p_escr) {
 +            stream_pf_state = -1;
 +            return false;
 +        }
@@ -13100,6 +13491,10 @@ index 2318ee27c..adcf26212 100644
 +                  (cudaEventCreateWithFlags(&ev_p_h2d_done[1], cudaEventDisableTiming) == cudaSuccess) &&
 +                  (cudaEventCreateWithFlags(&ev_p_comp_done[0], cudaEventDisableTiming) == cudaSuccess) &&
 +                  (cudaEventCreateWithFlags(&ev_p_comp_done[1], cudaEventDisableTiming) == cudaSuccess);
++        if (ok && !host_blobs_pinned) {
++            ok = (cudaHostAlloc((void**) &h_peer_stream_pin[0], (size_t) kStreamPfChunk * max_stride, cudaHostAllocDefault) == cudaSuccess) &&
++                 (cudaHostAlloc((void**) &h_peer_stream_pin[1], (size_t) kStreamPfChunk * max_stride, cudaHostAllocDefault) == cudaSuccess);
++        }
 +        if (ok) {
 +            for (int b = 0; b < 2; ++b) {
 +                (void) cudaMemset(p_stream_buf[b] + (size_t) kStreamPfChunk * max_stride, 0, kMmqTail);
@@ -13141,10 +13536,35 @@ index 2318ee27c..adcf26212 100644
 +            const int b = c & 1;
 +            const int e0 = c * kStreamPfChunk;
 +            const int cnt = std::min(kStreamPfChunk, ne - e0);
++            const size_t bytes = (size_t) cnt * L.stride;
 +            CK(cudaStreamWaitEvent(p_h2d_st, ev_p_comp_done[b], 0));
-+            CK(cudaMemcpyAsync(p_stream_buf[b], L.hblobs + (size_t) e0 * L.stride, (size_t) cnt * L.stride,
-+                               cudaMemcpyHostToDevice, p_h2d_st));
++            if (host_blobs_pinned) {
++                CK(cudaMemcpyAsync(p_stream_buf[b], L.hblobs + (size_t) e0 * L.stride, bytes,
++                                   cudaMemcpyHostToDevice, p_h2d_st));
++            } else {
++                if (p_h2d_pending[b]) {
++                    CK(cudaEventSynchronize(ev_p_h2d_done[b]));
++                    p_h2d_pending[b] = false;
++                }
++                uint8_t* dst = h_peer_stream_pin[b];
++#if defined(STRATA_Q36_CPU_POOL)
++                if (pool && cnt > 1) {
++                    struct CopyCtx { const uint8_t* src; uint8_t* dst; size_t stride; };
++                    CopyCtx cctx{L.hblobs + (size_t) e0 * L.stride, dst, L.stride};
++                    pool->run_range(cnt, [](void* vp, int idx) {
++                        auto* cc = static_cast<CopyCtx*>(vp);
++                        std::memcpy(cc->dst + (size_t) idx * cc->stride, cc->src + (size_t) idx * cc->stride,
++                                    cc->stride);
++                    }, &cctx);
++                } else
++#endif
++                {
++                    std::memcpy(dst, L.hblobs + (size_t) e0 * L.stride, bytes);
++                }
++                CK(cudaMemcpyAsync(p_stream_buf[b], dst, bytes, cudaMemcpyHostToDevice, p_h2d_st));
++            }
 +            CK(cudaEventRecord(ev_p_h2d_done[b], p_h2d_st));
++            p_h2d_pending[b] = true;
 +        };
 +        if (n_chunks > 0) kick_h2d(0);
 +        for (int c = 0; c < n_chunks; ++c) {
@@ -13167,8 +13587,8 @@ index 2318ee27c..adcf26212 100644
 +    }
 +
 +    /// Ensure double-buffered 16-expert GPU streaming buffers on dev_main for single-GPU host-layer prefill.
-+    /// Auto-enabled only when host experts are pinned in RAM (avoiding direct-mmap SSD thrashing); can be forced via
-+    /// STRATA_HARU_MAIN_STREAM_PF=1 or disabled via =0.
++    /// Auto-enabled only when the layer's host experts are resident in the RAM arena (L.hblobs, avoiding direct-mmap
++    /// SSD thrashing); can be forced via STRATA_HARU_MAIN_STREAM_PF=1 or disabled via =0.
 +    bool ensure_main_stream_pf(const Layer& L, int T) {
 +        const char* env_v = std::getenv("STRATA_HARU_MAIN_STREAM_PF");
 +        const bool forced_on = (env_v && *env_v && std::atoi(env_v) > 0);
@@ -13178,9 +13598,12 @@ index 2318ee27c..adcf26212 100644
 +            return false;
 +        }
 +        if (!forced_on) {
-+            // Streaming all 256 experts/layer only wins when weights are pinned in RAM and prefill is large (T >= 256).
-+            // Under direct-mmap (e.g. 64 GiB RAM) or short prefills, sparse CPU prefill is dramatically faster.
-+            if (!host_blobs_pinned || L.hblobs == nullptr || T < 256) return false;
++            // Streaming all 256 experts/layer only wins when the weights are in RAM and the prefill is large (T >= 256).
++            // Under direct-mmap (L.hblobs == nullptr, e.g. 64 GiB RAM with a 24 GB card) or short prefills, sparse CPU
++            // prefill is faster (measured: forcing it under direct-mmap made a 417-token prefill ~2.7x slower).
++            // (Not gated on host_blobs_pinned: the arena is pageable HostHugeBuffer memory and nothing ever sets that
++            // flag, so gating on it disabled this path entirely; the pinned staging below handles pageable sources.)
++            if (L.hblobs == nullptr || T < 256) return false;
 +        }
 +        if (main_stream_pf_state != 0) return main_stream_pf_state == 1 && L.stride <= m_stream_buf_stride;
 +        if (!st || !xq || !moe_out || !eparts || !ewts || !escr) {
@@ -13203,7 +13626,12 @@ index 2318ee27c..adcf26212 100644
 +            main_stream_pf_state = -1;
 +            return false;
 +        }
-+        const bool need_host_pin = (!host_blobs_pinned || L.hblobs == nullptr);
++        // Staging is needed by ANY host-only layer that cannot DMA straight from pinned memory, not just this first one
++        // (a later direct-mmap layer under =1 would otherwise memcpy into a null staging buffer).
++        bool need_host_pin = !host_blobs_pinned;
++        for (const Layer& ly : m->layers) {
++            if (ly.n_slots == 0 && ly.hblobs == nullptr) need_host_pin = true;
++        }
 +        bool ok = (cudaStreamCreateWithFlags(&m_h2d_st, cudaStreamNonBlocking) == cudaSuccess) &&
 +                  (cudaMalloc(&m_stream_buf[0], buf_bytes) == cudaSuccess) &&
 +                  (cudaMalloc(&m_stream_buf[1], buf_bytes) == cudaSuccess) &&
@@ -13236,7 +13664,7 @@ index 2318ee27c..adcf26212 100644
 +        return main_stream_pf_state == 1 && L.stride <= m_stream_buf_stride;
 +    }
 +
-+    /// Run host-only layer prefill (T >= 32) on dev_main via double-buffered 32-expert H2D streaming + GPU grouped MoE.
++    /// Run host-only layer prefill on dev_main via double-buffered 16-expert H2D streaming + GPU grouped MoE.
 +    void experts_main_stream_run(const Layer& L, int T) {
 +        const int N = (int) m->g.n_embd, Kp = (int) m->top_k, ne = (int) m->g.n_expert;
 +        const int64_t n_ent = (int64_t) T * Kp;
@@ -13260,7 +13688,20 @@ index 2318ee27c..adcf26212 100644
 +                }
 +                uint8_t* dst = h_main_stream_pin[b];
 +                if (L.hblobs) {
-+                    std::memcpy(dst, L.hblobs + (size_t) e0 * L.stride, bytes);
++#if defined(STRATA_Q36_CPU_POOL)
++                    if (pool && cnt > 1) {   // ~85 MiB per chunk: spread the pageable -> pinned copy over the pool
++                        struct CopyCtx { const uint8_t* src; uint8_t* dst; size_t stride; };
++                        CopyCtx cctx{L.hblobs + (size_t) e0 * L.stride, dst, L.stride};
++                        pool->run_range(cnt, [](void* vp, int idx) {
++                            auto* cc = static_cast<CopyCtx*>(vp);
++                            std::memcpy(cc->dst + (size_t) idx * cc->stride, cc->src + (size_t) idx * cc->stride,
++                                        cc->stride);
++                        }, &cctx);
++                    } else
++#endif
++                    {
++                        std::memcpy(dst, L.hblobs + (size_t) e0 * L.stride, bytes);
++                    }
 +                } else {
 +#if defined(STRATA_Q36_CPU_POOL)
 +                    if (pool && cnt > 1) {
@@ -13400,7 +13841,7 @@ index 2318ee27c..adcf26212 100644
                  }
          }
      }
-@@ -1796,14 +2992,14 @@ struct Engine {
+@@ -1796,14 +3048,14 @@ struct Engine {
          xq_ready = false;
          prep(h, (int) m->g.n_embd, T, xq);
      }
@@ -13419,7 +13860,7 @@ index 2318ee27c..adcf26212 100644
                  }
                  CK(cudaMemcpyAsync(vx_, x, (size_t) T * N * 4, cudaMemcpyDeviceToDevice, st));
                  k_add_rms<<<T, kThreads, 0, st>>>(vx_, y, L.post_norm, vh_, N, m->eps);
-@@ -1823,9 +3019,10 @@ struct Engine {
+@@ -1823,9 +3075,10 @@ struct Engine {
      bool shared_gu(const Layer& L, int T) {
          const int FS = (int) m->g.n_ff_shexp;
          const Mat &a = L.sh_gate, &b = L.sh_up;
@@ -13432,7 +13873,7 @@ index 2318ee27c..adcf26212 100644
              return false;
          const int nb = a.n_in / 32;
          const dim3 grid((unsigned) (FS / 32));
-@@ -1846,7 +3043,7 @@ struct Engine {
+@@ -1846,7 +3099,7 @@ struct Engine {
          switch (T) { Q36_SH(1) Q36_SH(2) Q36_SH(3) Q36_SH(4) }
  #undef Q36_SH
          if (verify_k) {
@@ -13441,7 +13882,7 @@ index 2318ee27c..adcf26212 100644
              if (!vq) CK(cudaMalloc(&vq, K::native_q8_1_bytes(m->g.n_embd, 1) * 8));
              float* vg = vbuf;
              float* vu = vbuf + (size_t) 8 * FS;
-@@ -1921,19 +3118,32 @@ struct Engine {
+@@ -1921,19 +3174,32 @@ struct Engine {
          const int Kp = (int) m->top_k;
          grouped_by_route = false;
          if (!fast_k || T > 8 || m->g.n_expert != 256 || Kp != 8) return false;
@@ -13483,7 +13924,7 @@ index 2318ee27c..adcf26212 100644
              verify_cmp("route ids", (const float*) ids, (const float*) vid, (size_t) T * Kp, " T " + std::to_string(T));
              verify_cmp("route weights", ewts, vw, (size_t) T * Kp, " T " + std::to_string(T));
              group_verify(L, slot_of, T);
-@@ -1967,8 +3177,8 @@ struct Engine {
+@@ -1967,8 +3233,8 @@ struct Engine {
          const bool small = fast_k && T <= 8 && N <= 2048 && N % 256 == 0 && Kp <= 15;
          if (small && verify_k) {
              if (!vx_) {
@@ -13494,7 +13935,7 @@ index 2318ee27c..adcf26212 100644
              }
              CK(cudaMemcpyAsync(vx_, x, (size_t) T * N * 4, cudaMemcpyDeviceToDevice, st));
              k_moe_out<<<T, kThreads, 0, st>>>(vx_, eparts, prow, ewts, Kp, shared, sgate, sgs, wn, vh_, N, m->eps);
-@@ -1988,6 +3198,12 @@ struct Engine {
+@@ -1988,6 +3254,12 @@ struct Engine {
          xq_ready = false;
          k_moe_out<<<T, kThreads, 0, st>>>(x, eparts, prow, ewts, Kp, shared, sgate, sgs, wn, hout, N, m->eps);
      }
@@ -13507,7 +13948,7 @@ index 2318ee27c..adcf26212 100644
      /// y [T][n_out] = W x from x's q8_1 image, 8 columns per launch.
      void mmq(const Mat& w, const void* q, float* out, int T) {
          if (q8_small(w, q, out, T)) return;
-@@ -1999,14 +3215,13 @@ struct Engine {
+@@ -1999,14 +3271,13 @@ struct Engine {
          }
      }
  
@@ -13528,7 +13969,7 @@ index 2318ee27c..adcf26212 100644
          const int C = (int) g.ssm_conv_channels;
          const int H = (int) g.n_head, HKV = (int) g.n_head_kv, HD = (int) g.head_dim;
          if (!L.attn) {
-@@ -2015,8 +3230,8 @@ struct Engine {
+@@ -2015,8 +3286,8 @@ struct Engine {
              float* al_b = verify ? v_alpha[li] : alpha;
              float* be_b = verify ? v_beta[li] : beta;
              prep_in(T);
@@ -13539,7 +13980,7 @@ index 2318ee27c..adcf26212 100644
              if (T <= kGemmT) {
                  k_gdn_ab<<<dim3(rows8(2 * HV), T), kThreads, 0, st>>>(L.alpha, L.beta, h, L.dt, L.ssm_a, al_b, be_b, N,
                                                                        HV);
-@@ -2032,12 +3247,6 @@ struct Engine {
+@@ -2032,12 +3303,6 @@ struct Engine {
                                                                       gdn_y, HK, HV, 1, !verify, d_S_tab + li * n_sess,
                                                                       d_gslot, d_grow0, d_gcnt);
              } else {
@@ -13552,7 +13993,7 @@ index 2318ee27c..adcf26212 100644
                  const int tiles = (fast_k && T > kGemmT && !verify) ? (T + kConvTile - 1) / kConvTile : 1;
                  k_conv_seq<<<dim3(C / 128, tiles), 128, 0, st>>>(conv[li], qkv_b, L.conv, hc_b, C, 2 * HK, m->eps, T, !verify);
                  if (T > kGemmT && !verify) {   // a prompt chunk: the column-split delta rule, then the norm
-@@ -2052,9 +3261,9 @@ struct Engine {
+@@ -2052,9 +3317,9 @@ struct Engine {
              mm(L.ssm_out, gdn_y, y, T);
          } else {
              prep_in(T);
@@ -13565,7 +14006,7 @@ index 2318ee27c..adcf26212 100644
              RowSel rs;
              if (rows_mode) {
                  rs.cell = d_rcell;
-@@ -2063,19 +3272,32 @@ struct Engine {
+@@ -2063,19 +3328,32 @@ struct Engine {
                  rs.kc = d_kc_tab + li * n_sess;
                  rs.vc = d_vc_tab + li * n_sess;
              }
@@ -13605,7 +14046,7 @@ index 2318ee27c..adcf26212 100644
                  k_to_f16<<<grid1((int64_t) T * H * HD), kThreads, 0, st>>>(q, q16, (int64_t) T * H * HD);
                  for (int t0 = 0; t0 < T; t0 += tq) {
                      const int nt = std::min(tq, T - t0);
-@@ -2108,55 +3330,112 @@ struct Engine {
+@@ -2108,55 +3386,112 @@ struct Engine {
                  }
                  k_gate_mul<<<grid1((int64_t) T * H * HD), kThreads, 0, st>>>(att, gate, (int64_t) T * H * HD);
              } else {
@@ -13649,6 +14090,9 @@ index 2318ee27c..adcf26212 100644
 -        // the hybrid rows path: a batch of up to hybrid_t rows; when only the MTP block is hybrid, its every batch
 -        // (its prompt pass too: no staging buffers then)
 -        const bool hy_rows = lhy(li) && (T <= hybrid_t || !main_hybrid);
+-        const bool mmq_rows = !hy_rows && T > kGemmT && use_pf;
+-        if (!(!mmq_rows && route_group(L, hy_rows ? hy[li].slot_of_d : nullptr, T, ext ? (int) g.n_expert + 1 : (int) g.n_expert)))
+-            K::native_router_topk(logits_r, ids, ewts, (int) g.n_expert, Kp, T, st);
 +        const int r_ld = out_ext ? (int) g.n_expert + 1 : (int) g.n_expert;
 +        grouped_by_route = false;
 +        if (!(allow_route_group && route_group(L, slot_of, T, r_ld))) {
@@ -13695,12 +14139,10 @@ index 2318ee27c..adcf26212 100644
 +        const auto& g = m->g;
 +        const int N = (int) g.n_embd, Kp = (int) m->top_k, FF = (int) g.n_ff;
 +        const bool hy_rows = lhy(li) && (T <= hybrid_t || !main_hybrid || L.hblobs == nullptr);
-         const bool mmq_rows = !hy_rows && T > kGemmT && use_pf;
--        if (!(!mmq_rows && route_group(L, hy_rows ? hy[li].slot_of_d : nullptr, T, ext ? (int) g.n_expert + 1 : (int) g.n_expert)))
--            K::native_router_topk(logits_r, ids, ewts, (int) g.n_expert, Kp, T, st);
-+        const bool peer_l = !hy_rows && !mmq_rows && is_peer_layer(L);
++        const bool peer_l = !hy_rows && is_peer_layer(L);
++        const bool mmq_rows = !hy_rows && !peer_l && T > kGemmT && use_pf;
 +        const bool host_only = hy_rows && L.n_slots == 0;
-+        const bool stream_pf = host_only && T >= 32 && L.hblobs != nullptr && host_blobs_pinned && dev_peer >= 0 &&
++        const bool stream_pf = host_only && T >= 32 && L.hblobs != nullptr && dev_peer >= 0 &&
 +                               ensure_peer_stream_pf(L);
 +        const bool main_stream_pf = host_only && T >= 32 && !stream_pf && ensure_main_stream_pf(L, T);
 +        const bool allow_rg = !mmq_rows && !host_only && !(peer_l && T == 1);
@@ -13742,7 +14184,7 @@ index 2318ee27c..adcf26212 100644
                  k_route_scan<<<1, 32, 0, st>>>(rcnt, ne, rbounds, rcur, rmax);
                  k_route_scatter<<<grid1(n_ent), kThreads, 0, st>>>(ids, (int) n_ent, Kp, rcur, ent_dst, ent_tok, rinv);
                  CK(cudaMemcpyAsync(hpin + 10, rmax, 4, cudaMemcpyDeviceToHost, st));
-@@ -2170,8 +3449,6 @@ struct Engine {
+@@ -2170,8 +3505,6 @@ struct Engine {
              }
              const uint8_t* wbase = lhy(li) ? stream_take((int) li) : L.blobs;
              if (fz) {
@@ -13751,7 +14193,7 @@ index 2318ee27c..adcf26212 100644
                  FQ::quantize_act_native(h, T, N, f_xq, st);
                  PF::group(ids, n_ent, Kp, ne, f_scr, f_slot, f_src, st);
                  const FQ::NativeGeom ng{L.L.gu_type, L.L.d_type, L.L.gu_row, L.L.d_row, L.L.up_off, L.L.down_off};
-@@ -2184,8 +3461,6 @@ struct Engine {
+@@ -2184,8 +3517,6 @@ struct Engine {
                  }
                  prow = f_slot;
              } else if (i8l) {
@@ -13760,7 +14202,7 @@ index 2318ee27c..adcf26212 100644
                  group_entries(L, nullptr, T, wbase);
                  if (K::q36_i8_chunk_takes(n_ent, ne, i8_few)) {
                      K::native_expert_i8_quantize(h, T, N, i8x, st);
-@@ -2211,31 +3486,148 @@ struct Engine {
+@@ -2211,31 +3542,148 @@ struct Engine {
                  prow = rinv;
              }
              if (lhy(li)) stream_done();
@@ -13929,7 +14371,7 @@ index 2318ee27c..adcf26212 100644
      }
  
      /// The main model over T rows (device `tok`, positions p0 .. p0 + T - 1, also at *pos0): hmain gets every row's
-@@ -2247,18 +3639,42 @@ struct Engine {
+@@ -2247,24 +3695,48 @@ struct Engine {
          if (main_hybrid && T > hybrid_t && use_pf) {
              std::vector<int> seq;
              for (size_t l = 0; l < m->layers.size(); ++l)
@@ -13942,6 +14384,10 @@ index 2318ee27c..adcf26212 100644
 +        embed_rows_any(m->embd_type, m->embd, m->embd_row, tok, T, N, x, st);
          if (map_on) k_put_rows<<<T, kThreads, 0, st>>>(x, d_img, d_map, N);   // a picture's cells take its rows
 -        k_rms<<<T, kThreads, 0, st>>>(x, m->layers[0].attn_norm, h, N, m->eps);   // later layers: from k_moe_out
+-        for (size_t l = 0; l < m->layers.size(); ++l) {
+-            const bool last = l + 1 == m->layers.size();
+-            layer(m->layers[l], l, T, p0, pos0, graph_mode, verify, last ? m->out_norm : m->layers[l + 1].attn_norm,
+-                  last ? hmain : h);
 +        if (T == 1 && !verify && use_split_graph) {
 +            forward_from_x_split_t1();
 +        } else {
@@ -13951,9 +14397,14 @@ index 2318ee27c..adcf26212 100644
 +                layer(m->layers[l], l, T, p0, pos0, graph_mode, verify, last ? m->out_norm : m->layers[l + 1].attn_norm,
 +                      last ? hmain : h);
 +            }
-+        }
-+        if (heads > 0) head_rows(hmain + (size_t) (T - heads) * N, heads, logits, pick);
-+    }
+         }
+         if (heads > 0) head_rows(hmain + (size_t) (T - heads) * N, heads, logits, pick);
+     }
+-    /// logits [n][V] = W_out hn rows, and each row's greedy pick.
+-    void head_rows(const float* hn, int n, float* lg, int32_t* pk) {
+-        const auto& g = m->g;
+-        mm(m->head, hn, lg, n);
+-        k_argmax<<<dim3(kArgBlocks, n), kThreads, 0, st>>>(lg, (int) g.n_vocab, pk, amv, ami, false);
 +    /// Embeddings-in -> post-output_norm hidden states in `hmain` (`x` already holds `[T, N]` input embeddings).
 +    void forward_from_x(int T, int64_t p0, bool graph_mode) {
 +        const int N = (int) m->g.n_embd;
@@ -13968,17 +14419,21 @@ index 2318ee27c..adcf26212 100644
 +            if (!seq.empty()) stream_begin(seq);
 +        }
 +        k_rms<<<T, kThreads, 0, st>>>(x, m->layers[0].attn_norm, h, N, m->eps);
-         for (size_t l = 0; l < m->layers.size(); ++l) {
-             const bool last = l + 1 == m->layers.size();
--            layer(m->layers[l], l, T, p0, pos0, graph_mode, verify, last ? m->out_norm : m->layers[l + 1].attn_norm,
++        for (size_t l = 0; l < m->layers.size(); ++l) {
++            const bool last = l + 1 == m->layers.size();
 +            layer(m->layers[l], l, T, p0, pos0, graph_mode, false, last ? m->out_norm : m->layers[l + 1].attn_norm,
-                   last ? hmain : h);
-         }
--        if (heads > 0) head_rows(hmain + (size_t) (T - heads) * N, heads, logits, pick);
++                  last ? hmain : h);
++        }
++    }
++    /// logits [n][V] = W_out hn rows, and each row's greedy pick.
++    void head_rows(const float* hn, int n, float* lg, int32_t* pk) {
++        const auto& g = m->g;
++        mm(m->head, hn, lg, n);
++        k_argmax<<<dim3(kArgBlocks, n), kThreads, 0, st>>>(lg, (int) g.n_vocab, pk, amv, ami, false);
+         k_argmax<<<dim3(1, n), kThreads, 0, st>>>(lg, kArgBlocks, pk, amv, ami, true);
      }
-     /// logits [n][V] = W_out hn rows, and each row's greedy pick.
-     void head_rows(const float* hn, int n, float* lg, int32_t* pk) {
-@@ -2300,8 +3716,8 @@ struct Engine {
+ 
+@@ -2300,8 +3772,8 @@ struct Engine {
      void forward_mtp(int T, int64_t p0, const float* seeds, bool draft, bool graph_mode) {
          const auto& g = m->g;
          const int N = (int) g.n_embd;
@@ -13989,15 +14444,10 @@ index 2318ee27c..adcf26212 100644
          if (map_on) k_put_rows<<<T, kThreads, 0, st>>>(y, d_img, d_map, N);
          k_rms_ld<<<T, kThreads, 0, st>>>(y, N, m->mtp_enorm, mtp_cat, 2 * N, N, m->eps);              // [e | ...]
          k_rms_ld<<<T, kThreads, 0, st>>>(seeds, N, m->mtp_hnorm, mtp_cat + N, 2 * N, N, m->eps);      // [... | h]
-@@ -2389,64 +3805,239 @@ struct Engine {
+@@ -2389,64 +3861,239 @@ struct Engine {
          const auto& g = m->g;
          const int N = (int) g.n_embd, Kp = (int) m->top_k;
          const int64_t n_ent = (int64_t) T * Kp;
--        CK(cudaMemcpyAsync(h_ids, ids, (size_t) n_ent * 4, cudaMemcpyDeviceToHost, st));
--        CK(cudaMemcpyAsync(h_h, h, (size_t) T * N * 4, cudaMemcpyDeviceToHost, st));
--        CK(cudaEventRecord(ev_route, st));
--        group_entries(L, hy[li].slot_of_d, T);
--        if (!xq_post) quant(h, N, T, xq);   // the experts' and the shared expert's input
 +        if (T == 1 && m_host_pkt && h_host_pkt) {
 +            k_pack_host_in<<<1, 256, 0, st>>>(h, ids, ewts, N, Kp, (int) host_pkt_ids_off,
 +                                              (int) host_pkt_ewts_off, m_host_pkt);
@@ -14013,16 +14463,16 @@ index 2318ee27c..adcf26212 100644
 +                                     std::min<int64_t>(n_ent, g.n_expert), n_ent, xq, escr, eparts, st);
 +            return;
 +        }
-+        CK(cudaMemcpyAsync(h_ids, ids, (size_t) n_ent * 4, cudaMemcpyDeviceToHost, st));
+         CK(cudaMemcpyAsync(h_ids, ids, (size_t) n_ent * 4, cudaMemcpyDeviceToHost, st));
 +        if (L.n_slots == 0) CK(cudaMemcpyAsync(h_ewts, ewts, (size_t) n_ent * 4, cudaMemcpyDeviceToHost, st));
-+        CK(cudaMemcpyAsync(h_h, h, (size_t) T * N * 4, cudaMemcpyDeviceToHost, st));
-+        CK(cudaEventRecord(ev_route, st));
+         CK(cudaMemcpyAsync(h_h, h, (size_t) T * N * 4, cudaMemcpyDeviceToHost, st));
+         CK(cudaEventRecord(ev_route, st));
 +        if (L.n_slots == 0) {
 +            if (!xq_post && (!is_fp_mat(L.sh_gate) || !is_fp_mat(L.sh_up))) quant(h, N, T, xq);
 +            return;
 +        }
-+        group_entries(L, hy[li].slot_of_d, T);
-+        if (!xq_post) quant(h, N, T, xq);   // the experts' and the shared expert's input
+         group_entries(L, hy[li].slot_of_d, T);
+         if (!xq_post) quant(h, N, T, xq);   // the experts' and the shared expert's input
          K::native_expert_grouped(L.L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok,
                                   std::min<int64_t>(n_ent, g.n_expert), n_ent, xq, escr, eparts, st);
      }
@@ -14262,7 +14712,7 @@ index 2318ee27c..adcf26212 100644
          hy_cpu_ms += ms_since(t0);
          CK(cudaMemcpyAsync(ecpu, cpu_out, (size_t) n_ent * N * 4, cudaMemcpyHostToDevice, st));
          CK(cudaMemcpyAsync(d_miss, h_miss, (size_t) n_ent * 4, cudaMemcpyHostToDevice, st));
-@@ -2457,58 +4048,84 @@ struct Engine {
+@@ -2457,58 +4104,84 @@ struct Engine {
  #endif
      }
  
@@ -14364,12 +14814,8 @@ index 2318ee27c..adcf26212 100644
 +                }
 +                dirty[op.layer] = 1;
 +                ++hy_swaps;
-             }
--            if (changed)
--                CK(cudaMemcpyAsync(H.slot_of_d, H.slot_of.data(), (size_t) ne * 4, cudaMemcpyHostToDevice, st));
--            for (double& v : H.score) v *= 0.5;
-         }
--        CK(cudaStreamSynchronize(st));   // slot_of's host copy is pageable: the upload is done before it changes
++            }
++        }
 +        for (size_t li = 0; li < hy.size(); ++li) {
 +            if (!dirty[li]) continue;
 +            if (h_slot_of_stage) {
@@ -14380,8 +14826,12 @@ index 2318ee27c..adcf26212 100644
 +            } else {
 +                CK(cudaMemcpyAsync(hy[li].slot_of_d, hy[li].slot_of.data(), (size_t) ne * sizeof(int32_t),
 +                                   cudaMemcpyHostToDevice, st));
-+            }
-+        }
+             }
+-            if (changed)
+-                CK(cudaMemcpyAsync(H.slot_of_d, H.slot_of.data(), (size_t) ne * 4, cudaMemcpyHostToDevice, st));
+-            for (double& v : H.score) v *= 0.5;
+         }
+-        CK(cudaStreamSynchronize(st));   // slot_of's host copy is pageable: the upload is done before it changes
 +        CK(cudaStreamSynchronize(st));
      }
  
@@ -14390,7 +14840,7 @@ index 2318ee27c..adcf26212 100644
          CK(cudaDeviceSynchronize());
          CK(cudaFree(att_s));
          CK(cudaFree(att_p16));
-@@ -2518,28 +4135,53 @@ struct Engine {
+@@ -2518,28 +4191,53 @@ struct Engine {
          CK(cudaDeviceSynchronize());
      }
      void reset_graphs() {
@@ -14453,7 +14903,7 @@ index 2318ee27c..adcf26212 100644
      }
  
      // ---- pictures (--vision).  A request with pictures hands the engine its rows (the encoder's, in prompt order), the
-@@ -2787,7 +4429,7 @@ struct Engine {
+@@ -2787,7 +4485,7 @@ struct Engine {
          rows_G = T;
          rows_deferred = true;
          run_graph_key(3000 + T, [&] {
@@ -14462,7 +14912,7 @@ index 2318ee27c..adcf26212 100644
              k_rms_ld<<<T, kThreads, 0, st>>>(y, N, m->mtp_enorm, mtp_cat, 2 * N, N, m->eps);                 // [e | ...]
              k_rms_ld<<<T, kThreads, 0, st>>>(mtp_seed(), N, m->mtp_hnorm, mtp_cat + N, 2 * N, N, m->eps);   // [... | h]
              mm(m->eh_proj, mtp_cat, x, T);
-@@ -2819,7 +4461,8 @@ struct Engine {
+@@ -2819,7 +4517,8 @@ struct Engine {
          const Sess& a = sess[(size_t) src];
          Sess& b = sess[(size_t) dst];
          const size_t C = (size_t) g.ssm_conv_channels;
@@ -14472,7 +14922,7 @@ index 2318ee27c..adcf26212 100644
          for (size_t l = 0; l < a.conv.size(); ++l) {
              if (a.conv[l]) {
                  CK(cudaMemcpyAsync(b.conv[l], a.conv[l], C * (g.ssm_d_conv - 1) * 4, cudaMemcpyDeviceToDevice, st));
-@@ -2827,10 +4470,10 @@ struct Engine {
+@@ -2827,10 +4526,10 @@ struct Engine {
                                     cudaMemcpyDeviceToDevice, st));
              }
              if (a.kc[l] && a.pos > 0) {
@@ -14487,7 +14937,7 @@ index 2318ee27c..adcf26212 100644
              }
          }
          CK(cudaMemcpyAsync(b.hlast, a.hlast, (size_t) g.n_embd * 4, cudaMemcpyDeviceToDevice, st));
-@@ -3106,6 +4749,8 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
+@@ -3106,6 +4805,8 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
              return false;
          }
      }
@@ -14496,7 +14946,7 @@ index 2318ee27c..adcf26212 100644
      size_t off = 0;
      const size_t T = (size_t) E.tmax, N = (size_t) g.n_embd, Kp = (size_t) m.top_k;
      auto alloc_vram = [&](void** p, size_t bytes, const char* what) -> bool {
-@@ -3168,11 +4813,14 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
+@@ -3168,11 +4869,14 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
      CK(cudaHostAlloc((void**) &E.h_h, T * N * 4, cudaHostAllocDefault));
      CK(cudaHostAlloc((void**) &E.cpu_out, T * Kp * N * 4, cudaHostAllocDefault));
      CK(cudaHostAlloc((void**) &E.h_ids, T * Kp * 4, cudaHostAllocDefault));
@@ -14512,7 +14962,7 @@ index 2318ee27c..adcf26212 100644
      CK(cudaEventCreateWithFlags(&E.ev_route, cudaEventDisableTiming));
      if (staging) {
          CK(cudaStreamCreateWithFlags(&E.cst, cudaStreamNonBlocking));
-@@ -3185,7 +4833,9 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
+@@ -3185,7 +4889,9 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
              CK(cudaEventRecord(E.ev_used[b], E.st));
          }
      }
@@ -14522,7 +14972,7 @@ index 2318ee27c..adcf26212 100644
      CK(cudaDeviceSynchronize());
      if (mtp_only)
          std::fprintf(stderr, "strata-q36: every main layer's routed experts in VRAM (%.2f GiB); the MTP block's: %d of "
-@@ -3201,6 +4851,487 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
+@@ -3201,6 +4907,502 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
  #endif
  }
  
@@ -14579,6 +15029,17 @@ index 2318ee27c..adcf26212 100644
 +        const size_t hold = (size_t) reserve_hot_layers * one_layer;
 +        if (eff_main_budget > hold) eff_main_budget -= hold;
 +    }
++    size_t eff_peer_budget = peer_budget;
++    if (peer >= 0 && eff_peer_budget > 0) {
++        const size_t n_ent_max = T * Kp;
++        const size_t peer_ws = n_ent_max * N * sizeof(float)
++                             + K::native_expert_scratch_bytes((int64_t) n_ent_max, (int) g.n_ff)
++                             + K::native_q8_1_bytes((int) N, 1) * T
++                             + T * N * sizeof(float)
++                             + n_ent_max * sizeof(float)
++                             + (32ull << 20);
++        eff_peer_budget = (eff_peer_budget > peer_ws) ? (eff_peer_budget - peer_ws) : 0;
++    }
 +    // which layers go where: in priority order, this card's budget, then the peer's, then the host
 +    std::vector<int> where(all.size(), -1);   // -1 host, else the device
 +    size_t used_main = 0, used_peer = 0, host = 0;
@@ -14590,7 +15051,7 @@ index 2318ee27c..adcf26212 100644
 +            where[li] = dev;
 +            used_main += need;
 +            ++n_main;
-+        } else if (!cap && peer >= 0 && used_peer + need <= peer_budget) {
++        } else if (!cap && peer >= 0 && used_peer + need <= eff_peer_budget) {
 +            where[li] = peer;
 +            used_peer += need;
 +            ++n_peer;
@@ -14777,9 +15238,13 @@ index 2318ee27c..adcf26212 100644
 +        use_direct_mmap = std::atoi(hm) != 0;
 +    } else {
 +        const size_t avail = linux_mem_avail_bytes();
-+        // Auto-engage zero-copy direct-mmap GGUF when anonymous host experts would leave < 20 GiB RAM headroom
-+        // for OS page cache + model buffers (prevents 8 GiB swap thrashing on 64 GB RAM machines).
-+        if (avail > 0 && host + (20ull << 30) > avail) {
++        // Auto-engage zero-copy direct-mmap GGUF when anonymous host experts would leave < 12 GiB RAM headroom
++        // for OS page cache + model buffers (prevents swap thrashing on 64 GB RAM machines). The arena itself costs
++        // only ~1 GiB beyond `host` (measured: 64 GB RAM + 32 GB V100, host 43 GiB, MemAvailable 58.5 -> 14.9 GiB
++        // at the low point), and direct-mmap is far slower there (417-token prefill ~110 s vs 8.5 s with the arena's
++        // streaming prefill, decode RTF ~1.5 vs 0.52), so 12 GiB keeps 32 GB-VRAM cards on the arena while a 24 GB
++        // card (~51 GiB of host experts) still falls back to direct-mmap. STRATA_HOST_MMAP=0/1 overrides.
++        if (avail > 0 && host + (12ull << 30) > avail) {
 +            use_direct_mmap = true;
 +            std::fprintf(stderr,
 +                         "strata-q36: auto-enabling direct-mmap host experts (need %.2f GiB, MemAvailable %.2f GiB)\n",
@@ -15010,7 +15475,7 @@ index 2318ee27c..adcf26212 100644
  // ------------------------------------------------------------------------------------------------ sampling
  using strata::qwen35::Sampling;
  
-@@ -3962,7 +6093,19 @@ int strata::qwen35::run(int argc, char** argv) {
+@@ -3962,7 +6164,19 @@ int strata::qwen35::run(int argc, char** argv) {
          else if (a == "--cpu-threads") cpu_threads = std::atoi(next().c_str());
          else if (a == "--expert-slots") expert_slots = std::atoi(next().c_str());
          else if (a == "--hybrid-rows") hybrid_rows = std::atoi(next().c_str());
@@ -15031,7 +15496,7 @@ index 2318ee27c..adcf26212 100644
              // serve passes the config's args plus a few of its own: one this engine does not have is said and skipped
              // (with its value), not fatal
              const bool val = i + 1 < argc && std::string(argv[i + 1]).rfind("--", 0) != 0;
-@@ -4186,3 +6329,1329 @@ int strata::qwen35::run(int argc, char** argv) {
+@@ -4186,3 +6400,1329 @@ int strata::qwen35::run(int argc, char** argv) {
                   gen.size() / (ms_since(t1) / 1000.0));
      return 0;
  }

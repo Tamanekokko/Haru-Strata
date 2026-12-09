@@ -192,7 +192,7 @@ class StrataStandaloneConversation:
         )
 
     def _step_sync(self, user_audio: np.ndarray):
-        if self._closed or self._gen != self._backend._active_gen:
+        if self._closed or self._gen != self._backend._active_gen or self._backend._handle is None:
             return self._frame_cls(
                 audio=np.zeros(FRAME_SAMPLES, dtype=np.float32),
                 token=0,
@@ -305,6 +305,76 @@ class StrataStandaloneBackend:
         return StrataStandaloneConversation(self, settings, self._frame_cls)
 
 
+def _install_server_safety_wrappers(server) -> None:
+    """Guard upstream DemoServer against absolute-path asset traversal and CancelledError slot leaks."""
+    import contextvars
+
+    # 1) Guard DemoServer.handle_asset against /assets//etc/passwd absolute-path bypass
+    if hasattr(server, "handle_asset") and hasattr(server, "static_dir"):
+        orig_handle_asset = server.handle_asset
+
+        async def _safe_handle_asset(request: web.Request) -> web.StreamResponse:
+            name = request.match_info.get("name", "")
+            p = Path(name)
+            if not name or p.is_absolute() or ".." in p.parts:
+                raise web.HTTPNotFound()
+            base = (Path(server.static_dir) / "assets").resolve()
+            try:
+                target = (base / p).resolve()
+                if not target.is_relative_to(base):
+                    raise web.HTTPNotFound()
+            except ValueError:
+                raise web.HTTPNotFound()
+            return await orig_handle_asset(request)
+
+        server.handle_asset = _safe_handle_asset
+
+    # 2) Guard DemoServer.handle_webrtc_offer against asyncio.CancelledError leaking self.slots
+    if hasattr(server, "handle_webrtc_offer") and hasattr(server, "slots"):
+        offer_held: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar(
+            "haru_offer_slot_held", default=None
+        )
+        orig_slots = server.slots
+
+        class _TrackedSemaphore:
+            def __init__(self, inner):
+                self._inner = inner
+
+            async def acquire(self):
+                res = await self._inner.acquire()
+                flag = offer_held.get()
+                if flag is not None:
+                    flag[0] = True
+                return res
+
+            def release(self):
+                flag = offer_held.get()
+                if flag is not None:
+                    flag[0] = False
+                return self._inner.release()
+
+            def __getattr__(self, item):
+                return getattr(self._inner, item)
+
+        server.slots = _TrackedSemaphore(orig_slots)
+        orig_offer = server.handle_webrtc_offer
+
+        async def _safe_handle_webrtc_offer(request: web.Request) -> web.Response:
+            flag = [False]
+            tok = offer_held.set(flag)
+            try:
+                return await orig_offer(request)
+            except asyncio.CancelledError:
+                if flag[0]:
+                    flag[0] = False
+                    server.slots.release()
+                raise
+            finally:
+                offer_held.reset(tok)
+
+        server.handle_webrtc_offer = _safe_handle_webrtc_offer
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Official Haru React WebUI over zero-PyTorch libstrata_haru_standalone.so")
     p.add_argument("--lib", default=_default_lib_path(), help="Path to libstrata_haru_standalone.so")
@@ -328,10 +398,12 @@ def main() -> None:
     p.add_argument("--time-limit", type=int, default=7200)
     p.add_argument("--network-profile", default="local", choices=["local", "internet"])
     p.add_argument("--webrtc", default="auto", choices=["auto", "on", "off"],
-                   help="WebRTC low-latency Opus transport via official haru.webrtc (auto enables when aiortc is installed)")
+                   help="WebRTC low-latency Opus transport via official haru.webrtc (auto requires TURN; use 'on' for local LAN/localhost WebRTC)")
     p.add_argument("--ice-servers-file", default=None, help="Optional JSON file of RTCIceServer entries for WebRTC")
-    p.add_argument("--playout-start-ms", type=float, default=133.3)
-    p.add_argument("--catchup-target-ms", type=float, default=60.0)
+    p.add_argument("--playout-start-ms", type=float, default=None,
+                   help="Optional override for client playout start buffer in ms (default: from --network-profile)")
+    p.add_argument("--catchup-target-ms", type=float, default=None,
+                   help="Optional override for client catchup target in ms (default: from --network-profile)")
     args = p.parse_args()
 
     if args.haru_pkg:
@@ -346,19 +418,25 @@ def main() -> None:
         frame_cls=Frame,
     )
     # Filter optional ServerOptions kwargs by signature so both official
-    # higurashi-ai/Haru v0.2.0 and extended local builds work cleanly without TypeError.
+    # higurashi-ai/Haru haru-speech-v0.2.0 and extended local builds work cleanly without TypeError.
     raw_opts = {
         "default_language": args.language,
         "time_limit_seconds": args.time_limit,
         "network_profile": args.network_profile,
-        "playout_start_ms": args.playout_start_ms,
-        "catchup_target_ms": args.catchup_target_ms,
         "webrtc": args.webrtc,
         "ice_servers_file": args.ice_servers_file,
     }
+    if args.playout_start_ms is not None:
+        raw_opts["playout_start_ms"] = args.playout_start_ms
+    if args.catchup_target_ms is not None:
+        raw_opts["catchup_target_ms"] = args.catchup_target_ms
     valid_params = set(inspect.signature(ServerOptions).parameters.keys())
+    dropped = [k for k in raw_opts if k not in valid_params]
+    if dropped:
+        logger.warning("Ignoring unsupported ServerOptions parameters for this haru build: %s", ", ".join(dropped))
     opts = ServerOptions(**{k: v for k, v in raw_opts.items() if k in valid_params})
     server = DemoServer(backend, opts)
+    _install_server_safety_wrappers(server)
     app = server.build_app()
 
     async def _on_cleanup(_app: web.Application) -> None:

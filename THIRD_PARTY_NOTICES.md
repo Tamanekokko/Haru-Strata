@@ -11,7 +11,7 @@
 
 2. **Haru** (`https://github.com/higurashi-ai/Haru`) & **Haru-122B-A10B-Preview-GGUF** (`https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF`)
    - License: **Apache License 2.0** (higurashi-ai / Alibaba Cloud Qwen3.5-122B-A10B derivative)
-   - Official WebUI frontend static assets include components under **MIT License** (Kyutai / higurashi-ai) and **BSD-3-Clause** (`opus-recorder`, `speex`, `ieee754`).
+   - Official WebUI frontend static assets include components under **MIT License** (Kyutai / higurashi-ai / `opus-recorder`), **BSD-3-Clause** (`libopus`, `speexdsp`, `ieee754`), and **ISC License** (`lucide-react`, `webm-duration-fix`).
 
 3. **VibeVoice Audio Codec** (Microsoft VibeVoice)
    - License: **MIT License** (Microsoft Corporation)
