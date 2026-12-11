@@ -23,6 +23,7 @@ _NETWORK_PROFILE_PLAYOUT = {
     "internet": {"playout_start_ms": 2000.0 * 3200 / 24000, "catchup_target_ms": 1000.0 * 3200 / 24000 + 100.0, "mic_frames_per_page": 2},
     "local": {"playout_start_ms": 1000.0 * 3200 / 24000, "catchup_target_ms": 60.0, "mic_frames_per_page": 1},
 }
+_RECORDING_MODES = ("all", "audio", "off")
 
 
 def validate_sampling(values):
@@ -65,6 +66,12 @@ def _parse_sampling(values, japanese=False, *, stored=False):
             message = "接続プロファイルの値を確認してください。" if japanese else "Check the value for network-profile."
             raise ValueError(message)
         parsed["network_profile"] = net_raw
+    rec_raw = str(values.get("recording", "")).strip()
+    if rec_raw:
+        if rec_raw not in _RECORDING_MODES:
+            message = "録画設定の値を確認してください。" if japanese else "Check the value for recording."
+            raise ValueError(message)
+        parsed["recording"] = rec_raw
     return parsed
 
 
@@ -84,6 +91,11 @@ def _browser_network_profile(request):
     return _browser_prefs(request).get("network_profile")
 
 
+def _browser_recording_mode(request):
+    mode = _browser_prefs(request).get("recording")
+    return mode if mode in _RECORDING_MODES else "all"
+
+
 def apply_request_sampling(settings):
     apply = _REQUEST_SAMPLING.get()
     return apply(settings) if apply else settings
@@ -91,8 +103,8 @@ def apply_request_sampling(settings):
 
 def _sampling_page(values, japanese, saved=False, reset=False, error=None, startup_network_profile="internet"):
     title = "詳細設定" if japanese else "Advanced settings"
-    description = ("このブラウザで次に始める会話に適用されます（接続プロファイルはページ再読み込み後に反映）。" if japanese
-                   else "Applies to the next conversation in this browser (reload the page after changing Network profile).")
+    description = ("このブラウザで次に始める会話に適用されます（接続プロファイル・録画設定はページ再読み込み後に反映）。" if japanese
+                   else "Applies to the next conversation in this browser (reload the page after changing Network profile or Recording).")
     save = "保存" if japanese else "Save"
     reset_label = "起動時の設定に戻す" if japanese else "Use startup defaults"
     hints = (
@@ -136,6 +148,27 @@ def _sampling_page(values, japanese, saved=False, reset=False, error=None, start
         f'<label for="network_profile">{net_label}</label>'
         f'<select id="network_profile" name="network_profile" aria-describedby="network_profile-hint">{opt_html}</select>'
         f'<small id="network_profile-hint">{net_hint}</small>'
+    )
+    cur_rec = str(values.get("recording") or "all")
+    rec_label = "会話の録画・録音（ブラウザ側）" if japanese else "Conversation recording (browser)"
+    rec_hint = (
+        "長時間会話でメモリや CPU 負荷を抑えたい場合は「音声のみ」または「オフ」を推奨（ホーム画面の参照音声録音には影響しません）。"
+        if japanese else
+        "Use 'Audio only' or 'Off' to reduce browser CPU/RAM usage during long calls (does not affect reference voice recording on the home screen)."
+    )
+    rec_opts = [
+        ("all", "音声＋動画（既定）" if japanese else "Audio + Video (default)"),
+        ("audio", "音声のみ（軽量・おすすめ）" if japanese else "Audio only (lightweight)"),
+        ("off", "オフ（録画・録音しない・最軽量）" if japanese else "Off (no recording — lowest overhead)"),
+    ]
+    rec_html = "".join(
+        f'<option value="{html.escape(val)}"{" selected" if cur_rec == val else ""}>{html.escape(text)}</option>'
+        for val, text in rec_opts
+    )
+    fields.append(
+        f'<label for="recording">{rec_label}</label>'
+        f'<select id="recording" name="recording" aria-describedby="recording-hint">{rec_html}</select>'
+        f'<small id="recording-hint">{rec_hint}</small>'
     )
     status = ""
     if error:
@@ -213,6 +246,9 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
         '<script>(()=>{const tab=document.getElementById("haru-advanced-tab");'
         'const panel=document.getElementById("haru-advanced");'
         'const frame=panel.querySelector("iframe");'
+        'const sync=()=>{const inConv=!!document.querySelector("#root canvas");'
+        'tab.hidden=inConv;if(inConv&&panel.open)panel.close();};'
+        'new MutationObserver(sync).observe(document.body,{childList:true,subtree:true});sync();'
         'tab.addEventListener("click",()=>{frame.src=frame.dataset.src;panel.showModal();});'
         'frame.addEventListener("load",()=>frame.contentDocument?.addEventListener("keydown",event=>{'
         'if(event.key==="Escape"&&panel.open){event.preventDefault();panel.close();}}));'
@@ -222,60 +258,73 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
         "StrataSessionSettings", [("eop_bias", float, dataclasses.field(default=0.0))],
         bases=(session_settings_cls,),
     )
-    recorder_shim = (
-        '<script>(()=>{'
-        'const N=window.MediaRecorder;if(!N)return;'
-        'const ok=N.isTypeSupported?N.isTypeSupported.bind(N):null;'
-        'const hasAacMp4=!!(ok&&ok("video/mp4;codecs=avc1,mp4a.40.2"));'
-        'const hasWebm=!!(ok&&(ok("video/webm;codecs=vp8,opus")||ok("video/webm")));'
-        'function R(stream,options){'
-        'const o=options?{...options}:{};'
-        'const isV=(typeof o.mimeType==="string"&&o.mimeType.startsWith("video/"))||'
-        '(stream&&typeof stream.getVideoTracks==="function"&&stream.getVideoTracks().length>0);'
-        'let s=stream;const cl=[];'
-        'if(isV&&stream&&typeof stream.getVideoTracks==="function"&&typeof stream.getAudioTracks==="function"){'
-        'const vt=stream.getVideoTracks();'
-        'const at=stream.getAudioTracks().map(t=>{const c=t.clone();cl.push(c);return c;});'
-        's=new MediaStream([...vt,...at]);'
-        'if(!o.videoBitsPerSecond||o.videoBitsPerSecond>2500000)o.videoBitsPerSecond=2500000;'
-        'if(o.mimeType==="video/webm"&&ok&&ok("video/webm;codecs=vp8,opus"))o.mimeType="video/webm;codecs=vp8,opus";'
-        '}'
-        'const r=new N(s,o);'
-        'if(isV){'
-        'const st=r.start.bind(r);'
-        'r.start=ts=>st(ts??1000);'
-        'r.addEventListener("stop",()=>{for(const t of cl){try{t.stop();}catch(_){}}});'
-        '}'
-        'return r;'
-        '}'
-        'R.prototype=N.prototype;'
-        'R.isTypeSupported=m=>{'
-        'if(!ok)return false;'
-        'if((hasAacMp4||hasWebm)&&typeof m==="string"){'
-        'if(/^video\\/mp4\\b/i.test(m)&&/\\bopus\\b/i.test(m))return false;'
-        'if(/^video\\/mp4$/i.test(m)&&!hasAacMp4&&hasWebm)return false;'
-        '}'
-        'return ok(m);'
-        '};'
-        'window.MediaRecorder=R;'
-        '})();</script>'
-    )
-    index_html = None
-    if index_path.is_file():
-        source = index_path.read_text(encoding="utf-8")
-        source, head_inserted = re.subn(r"</head\s*>", lambda match: recorder_shim + match[0],
-                                        source, count=1, flags=re.IGNORECASE)
-        if not head_inserted:
-            source = recorder_shim + source
-        index_html, inserted = re.subn(r"</body\s*>", lambda match: panel + match[0],
-                                       source, count=1, flags=re.IGNORECASE)
-        if not inserted:
-            index_html += panel
+
+    def _recorder_shim(rec_mode: str) -> str:
+        return (
+            '<script>(()=>{'
+            f'const MODE={json.dumps(rec_mode)};'
+            'const N=window.MediaRecorder;if(!N)return;'
+            'const ok=N.isTypeSupported?N.isTypeSupported.bind(N):null;'
+            'const hasAacMp4=!!(ok&&ok("video/mp4;codecs=avc1,mp4a.40.2"));'
+            'const hasWebm=!!(ok&&(ok("video/webm;codecs=h264,opus")||ok("video/webm;codecs=vp8,opus")||ok("video/webm")));'
+            'function noopRec(){'
+            'const r={state:"inactive",mimeType:"",ondataavailable:null,onstop:null,onerror:null,'
+            'start(){this.state="recording";},'
+            'stop(){if(this.state==="inactive")return;this.state="inactive";},'
+            'pause(){},resume(){},requestData(){},addEventListener(){},removeEventListener(){}};'
+            'return r;}'
+            'function R(stream,options){'
+            'const o=options?{...options}:{};'
+            'const isV=(typeof o.mimeType==="string"&&o.mimeType.startsWith("video/"))||'
+            '(stream&&typeof stream.getVideoTracks==="function"&&stream.getVideoTracks().length>0);'
+            'const inConv=!!document.querySelector("#root canvas");'
+            'if(isV&&(MODE==="audio"||MODE==="off"))return noopRec();'
+            'if(!isV&&inConv&&MODE==="off")return noopRec();'
+            'let s=stream;const cl=[];'
+            'if(isV&&stream&&typeof stream.getVideoTracks==="function"&&typeof stream.getAudioTracks==="function"){'
+            'const vt=stream.getVideoTracks();'
+            'const at=stream.getAudioTracks().map(t=>{const c=t.clone();cl.push(c);return c;});'
+            's=new MediaStream([...vt,...at]);'
+            'if(!o.videoBitsPerSecond||o.videoBitsPerSecond>2500000)o.videoBitsPerSecond=2500000;'
+            'if(o.mimeType==="video/webm"&&ok){'
+            'if(ok("video/webm;codecs=h264,opus"))o.mimeType="video/webm;codecs=h264,opus";'
+            'else if(ok("video/webm;codecs=vp8,opus"))o.mimeType="video/webm;codecs=vp8,opus";'
+            '}'
+            '}'
+            'const r=new N(s,o);'
+            'if(isV&&cl.length){'
+            'r.addEventListener("stop",()=>{for(const t of cl){try{t.stop();}catch(_){}}});'
+            '}'
+            'return r;'
+            '}'
+            'R.prototype=N.prototype;'
+            'R.isTypeSupported=m=>{'
+            'if(!ok)return false;'
+            'if((hasAacMp4||hasWebm)&&typeof m==="string"){'
+            'if(/^video\\/mp4\\b/i.test(m)&&/\\bopus\\b/i.test(m))return false;'
+            'if(/^video\\/mp4$/i.test(m)&&!hasAacMp4&&hasWebm)return false;'
+            '}'
+            'return ok(m);'
+            '};'
+            'window.MediaRecorder=R;'
+            '})();</script>'
+        )
+
+    index_source = index_path.read_text(encoding="utf-8") if index_path.is_file() else None
 
     async def handle_index(request):
-        if index_html is None:
+        if index_source is None:
             return await original_index(request)
-        return web.Response(text=index_html, content_type="text/html", headers={"Cache-Control": "no-cache"})
+        shim = _recorder_shim(_browser_recording_mode(request))
+        page, head_inserted = re.subn(r"</head\s*>", lambda match: shim + match[0],
+                                      index_source, count=1, flags=re.IGNORECASE)
+        if not head_inserted:
+            page = shim + page
+        page, body_inserted = re.subn(r"</body\s*>", lambda match: panel + match[0],
+                                      page, count=1, flags=re.IGNORECASE)
+        if not body_inserted:
+            page += panel
+        return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-cache"})
 
     async def handle_config(request):
         response = await original_config(request)
