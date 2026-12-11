@@ -6,7 +6,7 @@
 
 If you prefer applying the patch manually instead of running `./scripts/apply_and_build.sh`:
 
-Use a CUDA toolkit newer than 12.0 (CUDA 12.0 fails on upstream `iq_kernels.cu`); if a distro `/usr/bin/nvcc` shadows `/usr/local/cuda`, set `CUDACXX=/usr/local/cuda/bin/nvcc`.
+Use a CUDA toolkit newer than 12.0 that supports your GPU. For V100 (`sm_70`), use CUDA 12.9 and set `CUDACXX=/usr/local/cuda-12.9/bin/nvcc` before configuring CMake or running the build script. CUDA 13 removed Volta compilation support. [NVIDIA CUDA 13 release notes](https://docs.nvidia.com/cuda/archive/13.0.2/cuda-toolkit-release-notes/index.html)
 
 ```bash
 git clone --no-checkout https://github.com/Niko1221/Strata.git Strata
@@ -36,7 +36,7 @@ Use selective download so you do not pull all ~246 GiB of quantization variants:
 
 ```bash
 hf download higurashi-ai/Haru-122B-A10B-Preview-GGUF \
-  --include "*.json" "*.safetensors" "voices/*" "NVFP4/*" \
+  --include "*.json" "*.safetensors" "NVFP4/*" \
   --local-dir ./Haru-122B-A10B-Preview-GGUF
 ```
 
@@ -46,7 +46,6 @@ Haru-122B-A10B-Preview-GGUF/
 ├── config.json
 ├── codec.safetensors
 ├── tokenizer.json
-├── voices/
 └── NVFP4/
     ├── haru-122b-a10b-nvfp4-00001-of-00002.gguf
     ├── haru-122b-a10b-nvfp4-00002-of-00002.gguf
@@ -57,7 +56,7 @@ Haru-122B-A10B-Preview-GGUF/
 
 ```bash
 git clone --branch haru-speech-v0.2.0 https://github.com/higurashi-ai/Haru.git ./Haru
-pip install "aiohttp>=3.10,<4" numpy "sphn>=0.2,<0.3" soundfile scipy aiortc==1.15.0 "av>=14"
+pip install "aiohttp>=3.10,<4" numpy "sphn>=0.2,<0.3" soundfile scipy
 
 python3 scripts/run_haru_webui.py \
   --model-dir ./Haru-122B-A10B-Preview-GGUF \
@@ -65,10 +64,14 @@ python3 scripts/run_haru_webui.py \
   --lib ./Strata/build/libstrata_haru_standalone.so \
   --quant NVFP4 \
   --device 0 --peer -1 --threads 3 \
-  --lm-head-int8 --webrtc on --host 127.0.0.1 --port 8998
+  --lm-head-int8 --network-profile local --webrtc off --host 127.0.0.1 --port 8998
 ```
 
+Open `http://localhost:8998/` and upload or record a reference voice. The source distribution contains no reference audio. For optional WebRTC support, install `aiortc==1.15.0` and `av>=14`, then choose a WebRTC mode from the options below.
+
 `run_haru_webui.py` installs lightweight module shims so `haru.server` runs without importing `torch` (`assert "torch" not in sys.modules`).
+
+Open **Advanced settings** (**詳細設定**) in the WebUI to adjust temperature, top-k, top-p, seed, and speech onset bias. The browser saves the settings for new conversations. **Use startup defaults** resets them to the server's startup values. Rebuild the standalone library to use speech onset bias with an older installation.
 
 ## Key CLI & Environment Options
 
@@ -78,9 +81,24 @@ python3 scripts/run_haru_webui.py \
 | `--peer N` | `-2` (auto P2P) / `-1` (off) | Peer GPU index (`-1` disables peer GPU) |
 | `--threads N` | `0` (auto) | Total CPU threads for host-resident MoE layers (e.g. `3` on 4-core CPUs) |
 | `--context N` | `32768` | Maximum context length in frames |
+| `STRATA_HARU_KV_Q8=1` | off (FP16 KV) | Store attention K and V in INT8 with one FP16 scale per 64 values. Applies to the CLI and WebUI process. |
 | `--lm-head-int8` | off / on (`--no-lm-head-int8` disables) | Per-row INT8 `lm_head` with exact FP32 stream token rows (saves ~0.7 GiB VRAM) |
+| `--temperature N` | N/A / `0.7` | Text sampling temperature. Use `0` to pick the most likely token. |
+| `--top-k N` | N/A / `25` | Cap the number of text token candidates. Use `0` to include all candidates. |
+| `--top-p N` | N/A / `1.0` | Keep the smallest set of candidates that reaches this cumulative probability. Set a value above `0` and up to `1`. |
+| `--seed N` | `42` / random | Fix the sampling seed for each conversation. |
+| `--eop-bias N` | N/A / `0` | Adjust the likelihood of Haru starting to speak during a pause. Positive values encourage speech and negative values encourage waiting. Range: `-5` to `5`. |
 | `--webrtc` | N/A / `auto` | `run_haru_webui.py` WebRTC mode: `on` for local/LAN without TURN, `auto` when TURN is configured, `off` to disable |
 | `STRATA_HARU_GPU_LAYERS=N` | auto | Override number of MoE layers placed on the primary GPU |
 | `HARU_NO_PROMPT_CACHE=1` | `0` | Disable prompt KV/GDN snapshot caching |
 | `STRATA_HARU_MAIN_STREAM_PF=0/1` | auto | Single-GPU streaming prefill of host MoE layers (auto: `T >= 256` with RAM-arena experts; `1` forces on, `0` off) |
 | `STRATA_HOST_MMAP=0/1` | auto | Host experts via direct-mmap GGUF instead of a RAM arena (auto when RAM headroom < 12 GiB; with 64 GB RAM a 32 GB card stays on the faster arena, a 24 GB card uses direct-mmap) |
+
+## CUDA Smoke Test
+
+Build and run the synthetic test on a CUDA GPU to check the attention and snapshot paths, including the optional INT8 KV cache. It runs without the Haru model files.
+
+```bash
+cmake --build Strata/build --target haru_bridge_test -j"$(nproc)"
+./Strata/build/haru_bridge_test
+```

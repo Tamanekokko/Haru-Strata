@@ -19,6 +19,11 @@ from pathlib import Path
 import numpy as np
 from aiohttp import web
 
+if __package__:
+    from .haru_sampling_ui import SAMPLING_FIELDS, apply_request_sampling, build_app_with_sampling, validate_sampling
+else:
+    from haru_sampling_ui import SAMPLING_FIELDS, apply_request_sampling, build_app_with_sampling, validate_sampling
+
 
 def _default_lib_path() -> str:
     env_lib = os.environ.get("STRATA_HARU_LIB")
@@ -116,6 +121,10 @@ class _StandaloneLib:
             ctypes.c_char_p, ctypes.c_int,
         ]
         lib.strata_haru_standalone_start.restype = ctypes.c_int
+        self.start_with_eop_bias = getattr(lib, "strata_haru_standalone_start_with_eop_bias", None)
+        if self.start_with_eop_bias is not None:
+            self.start_with_eop_bias.argtypes = [*lib.strata_haru_standalone_start.argtypes, ctypes.c_float]
+            self.start_with_eop_bias.restype = ctypes.c_int
 
         lib.strata_haru_standalone_step.argtypes = [
             ctypes.c_void_p, ctypes.POINTER(ctypes.c_float),
@@ -164,7 +173,18 @@ class StrataStandaloneConversation:
         err = ctypes.create_string_buffer(1024)
         seed = (int(s.seed) & 0x7FFFFFFFFFFFFFFF) if s.seed is not None else -1
         safe_prompt = (s.system_prompt or "").replace("\x00", "")
-        rc = self._backend._lib.lib.strata_haru_standalone_start(
+        eop_bias = float(getattr(s, "eop_bias", 0.0))
+        lib = self._backend._lib
+        start = lib.start_with_eop_bias
+        tail = (eop_bias,)
+        if start is None:
+            if eop_bias:
+                raise RuntimeError("Speech onset bias requires rebuilding libstrata_haru_standalone")
+            start = lib.lib.strata_haru_standalone_start
+            tail = ()
+        logger.info("Starting Haru with temperature=%.4g top_k=%d top_p=%.4g eop_bias=%.4g",
+                    s.temperature, s.top_k, s.top_p, eop_bias)
+        rc = start(
             self._backend._handle,
             safe_prompt.encode("utf-8"),
             ref_ptr, ref_len,
@@ -178,6 +198,7 @@ class StrataStandaloneConversation:
             out_text, len(out_text),
             ctypes.byref(out_tok), ctypes.byref(out_done), ctypes.byref(out_sec),
             err, len(err),
+            *tail,
         )
         if rc != 0:
             raise RuntimeError(f"strata_haru_standalone_start failed: {err.value.decode('utf-8', 'replace')}")
@@ -302,7 +323,7 @@ class StrataStandaloneBackend:
                 logger.exception("strata_haru_standalone_destroy failed")
 
     async def open(self, settings) -> StrataStandaloneConversation:
-        return StrataStandaloneConversation(self, settings, self._frame_cls)
+        return StrataStandaloneConversation(self, apply_request_sampling(settings), self._frame_cls)
 
 
 def _install_server_safety_wrappers(server) -> None:
@@ -404,6 +425,16 @@ def main() -> None:
     p.add_argument("--port", type=int, default=8998)
     p.add_argument("--language", default="ja")
     p.add_argument("--time-limit", type=int, default=7200)
+    p.add_argument("--temperature", type=float,
+                   help="Text sampling temperature (default: 0.7; 0 selects the most likely token)")
+    p.add_argument("--top-k", type=int,
+                   help="Maximum candidate text tokens per frame (default: 25; 0 includes all tokens)")
+    p.add_argument("--top-p", type=float,
+                   help="Text sampling probability cutoff, in (0, 1] (default: 1)")
+    p.add_argument("--seed", type=int,
+                   help="Fixed sampling seed for each conversation (default: random)")
+    p.add_argument("--eop-bias", type=float,
+                   help="Speech onset bias from -5 to 5; positive encourages Haru to speak during pauses (default: 0)")
     p.add_argument("--network-profile", default="internet", choices=["local", "internet"],
                    help="Buffering profile between browser and server (default: internet, matching official Haru; use local for same-machine loopback)")
     p.add_argument("--webrtc", default="auto", choices=["auto", "on", "off"],
@@ -415,17 +446,17 @@ def main() -> None:
                    help="Optional override for client catchup target in ms (default: from --network-profile)")
     args = p.parse_args()
 
+    sampling = {key: getattr(args, key) for key in SAMPLING_FIELDS if getattr(args, key) is not None}
+    try:
+        validate_sampling(sampling)
+    except ValueError as exc:
+        p.error(str(exc))
+
     if args.haru_pkg:
         sys.path.insert(0, args.haru_pkg)
 
-    _, DemoServer, ServerOptions, Frame = _init_haru_imports()
+    SessionSettings, DemoServer, ServerOptions, Frame = _init_haru_imports()
 
-    backend = StrataStandaloneBackend(
-        lib_path=args.lib, model_dir=args.model_dir, quant=args.quant,
-        device=args.device, peer=args.peer, threads=args.threads, context=args.context,
-        lm_head_int8=args.lm_head_int8, host_topk=args.host_topk, reserve_gib=args.reserve_gib,
-        frame_cls=Frame,
-    )
     # Filter optional ServerOptions kwargs by signature so both official
     # higurashi-ai/Haru haru-speech-v0.2.0 and extended local builds work cleanly without TypeError.
     raw_opts = {
@@ -440,13 +471,26 @@ def main() -> None:
     if args.catchup_target_ms is not None:
         raw_opts["catchup_target_ms"] = args.catchup_target_ms
     valid_params = set(inspect.signature(ServerOptions).parameters.keys())
+    # The official server copies temperature, top_k and seed to SessionSettings.
+    # The remaining settings are applied by the session adapter.
+    raw_opts.update({key: value for key, value in sampling.items()
+                     if key in valid_params and key in ("temperature", "top_k", "seed")})
+    backend = StrataStandaloneBackend(
+        lib_path=args.lib, model_dir=args.model_dir, quant=args.quant,
+        device=args.device, peer=args.peer, threads=args.threads, context=args.context,
+        lm_head_int8=args.lm_head_int8, host_topk=args.host_topk, reserve_gib=args.reserve_gib,
+        frame_cls=Frame,
+    )
     dropped = [k for k in raw_opts if k not in valid_params]
     if dropped:
         logger.warning("Ignoring unsupported ServerOptions parameters for this haru build: %s", ", ".join(dropped))
     opts = ServerOptions(**{k: v for k, v in raw_opts.items() if k in valid_params})
     server = DemoServer(backend, opts)
     _install_server_safety_wrappers(server)
-    app = server.build_app()
+    session_defaults = SessionSettings()
+    defaults = {key: getattr(opts, key, getattr(session_defaults, key, 0.0)) for key in SAMPLING_FIELDS}
+    startup_overrides = {key: value for key, value in sampling.items() if key not in raw_opts}
+    app = build_app_with_sampling(server, {**defaults, **sampling}, startup_overrides, args.language, SessionSettings)
 
     async def _on_cleanup(_app: web.Application) -> None:
         # Issue #42 / #67: always serialize destroy on the worker thread and wait for active

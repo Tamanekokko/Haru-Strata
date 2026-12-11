@@ -1,6 +1,6 @@
 # Haru-Strata
 
-A clean, **Haru-only patch set** on top of upstream [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) enabling **100% lossless, zero-PyTorch, pure C++20/CUDA** real-time full-duplex speech inference for [`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) (`Haru-122B-A10B-Preview-GGUF`).
+A clean, **Haru-only patch set** on top of upstream [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) enabling **zero-PyTorch C++20/CUDA** real-time full-duplex speech inference for [`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) (`Haru-122B-A10B-Preview-GGUF`).
 
 > **Unofficial Community Patch**: `Haru-Strata` is an independent project not affiliated with `Niko1221`, `higurashi-ai`, Alibaba Cloud, Microsoft, or Kyutai. See [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
@@ -19,6 +19,7 @@ A clean, **Haru-only patch set** on top of upstream [`Niko1221/Strata`](https://
 ### Key Engine Optimizations
 - **Single-GPU Streaming Prefill (`STRATA_HARU_MAIN_STREAM_PF`)**: Streams host-resident MoE layers into double-buffered 16-expert VRAM staging buffers (`~170 MiB`) overlapped with GPU `native_expert_grouped` execution. Auto-enabled for `T >= 256` prompt prefills when host experts live in the RAM arena (not under direct-mmap, which is auto-selected when RAM headroom is < 12 GiB, e.g. 64 GB RAM with a 24 GB card); `=1` forces it on for `T >= 32`, `=0` disables it.
 - **Voice Latent Cache + Prompt Snapshot Cache**: Caches encoded `VibeVoiceCodec` reference latents across character-card changes (0 ms re-encode) and snapshots full KV + Gated DeltaNet states for instant repeated starts.
+- **Optional INT8 KV cache**. Set `STRATA_HARU_KV_Q8=1` to reduce attention cache memory. The default cache uses FP16.
 - **Compact Non-LM Footprint (`~2.06 GiB` VRAM)**: Native CUDA `VibeVoiceCodec`, `MeanFlowHead`, `AudioProjector`, and per-row INT8 `lm_head` with exact FP32 stream-token rows leave maximum VRAM for GPU-resident MoE layers.
 - **Low-Latency WebRTC + Official React WebUI**: Supports official `haru.webrtc` (`aiortc` 20 ms Opus + jitter buffer + PLC) and `local` network profile (`133.3 ms` playout start / `60 ms` catchup) with **zero `torch` import**.
 
@@ -32,9 +33,11 @@ cd Haru-Strata
 ./scripts/apply_and_build.sh
 ```
 
+For V100, select CUDA 12.9 with `CUDACXX=/usr/local/cuda-12.9/bin/nvcc` when running the build script. [Build guide](docs/HARU_STANDALONE.md)
+
 Outputs:
 - `./Strata/build/strata-haru` — Standalone C++20/CUDA offline CLI & benchmark tool
-- `./Strata/build/libstrata_haru_standalone.so` — Minimal 4-symbol C ABI shared library for the official Haru React WebUI
+- `./Strata/build/libstrata_haru_standalone.so` — C ABI shared library for the official Haru React WebUI
 
 ### 2. Download `Haru-122B-A10B-Preview-GGUF` (selective download)
 
@@ -43,20 +46,20 @@ Avoid full `git clone` (~246 GiB). Download only the quantization you need:
 ```bash
 # Recommended NVFP4 (~74 GiB)
 hf download higurashi-ai/Haru-122B-A10B-Preview-GGUF \
-  --include "*.json" "*.safetensors" "voices/*" "NVFP4/*" \
+  --include "*.json" "*.safetensors" "NVFP4/*" \
   --local-dir ./Haru-122B-A10B-Preview-GGUF
 
 # Smaller IQ2_S-IQ4_XS (~50 GiB)
 hf download higurashi-ai/Haru-122B-A10B-Preview-GGUF \
-  --include "*.json" "*.safetensors" "voices/*" "IQ2_S-IQ4_XS/*" \
+  --include "*.json" "*.safetensors" "IQ2_S-IQ4_XS/*" \
   --local-dir ./Haru-122B-A10B-Preview-GGUF
 ```
 
-### 3. Official `higurashi-ai/Haru` React WebUI + WebRTC (Zero PyTorch)
+### 3. Official `higurashi-ai/Haru` React WebUI (Zero PyTorch)
 
 ```bash
 git clone --branch haru-speech-v0.2.0 https://github.com/higurashi-ai/Haru.git ./Haru
-pip install "aiohttp>=3.10,<4" numpy "sphn>=0.2,<0.3" soundfile scipy aiortc==1.15.0 "av>=14"
+pip install "aiohttp>=3.10,<4" numpy "sphn>=0.2,<0.3" soundfile scipy
 
 # Single 24-32 GB GPU (V100 32GB / RTX 4090 / RTX 5090) + 64 GB RAM
 python3 scripts/run_haru_webui.py \
@@ -64,7 +67,7 @@ python3 scripts/run_haru_webui.py \
   --haru-pkg ./Haru/haru \
   --lib ./Strata/build/libstrata_haru_standalone.so \
   --quant NVFP4 --device 0 --peer -1 --threads 3 \
-  --lm-head-int8 --network-profile local --webrtc on \
+  --lm-head-int8 --network-profile local --webrtc off \
   --host 127.0.0.1 --port 8998
 
 # Dual GPU (2x RTX 3090 / 4090 / 5090 / V100 — works with OR without PCIe P2P)
@@ -73,7 +76,7 @@ python3 scripts/run_haru_webui.py \
   --haru-pkg ./Haru/haru \
   --lib ./Strata/build/libstrata_haru_standalone.so \
   --quant NVFP4 --device 0 --peer 1 \
-  --lm-head-int8 --network-profile local --webrtc on \
+  --lm-head-int8 --network-profile local --webrtc off \
   --host 127.0.0.1 --port 8998
 
 # High-VRAM Single GPU (RTX PRO 6000 96GB / H100 / H200 — all 48 layers in single CUDA Graph)
@@ -82,11 +85,13 @@ python3 scripts/run_haru_webui.py \
   --haru-pkg ./Haru/haru \
   --lib ./Strata/build/libstrata_haru_standalone.so \
   --quant NVFP4 --device 0 --peer -1 \
-  --lm-head-int8 --network-profile local --webrtc on \
+  --lm-head-int8 --network-profile local --webrtc off \
   --host 127.0.0.1 --port 8998
 ```
 
-*(Note: `--webrtc on` enables local/LAN WebRTC without TURN; `--webrtc auto` enables WebRTC only when TURN credentials are configured. For offline WAV benchmarking without Python, run `./Strata/build/strata-haru --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 --device 0 --peer -1 --threads 3 --lm-head-int8 --out-wav out.wav`.)*
+Open `http://localhost:8998/`, grant microphone access, and upload or record a reference voice. Use **Advanced settings** to change sampling and speech onset bias for new conversations. [WebUI and optional WebRTC setup](docs/HARU_STANDALONE.md#official-haru-react-webui-zero-pytorch)
+
+For offline WAV benchmarking without Python, run `./Strata/build/strata-haru --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 --device 0 --peer -1 --threads 3 --lm-head-int8 --out-wav out.wav`.
 
 ## Responsible Use & Licensing
 
