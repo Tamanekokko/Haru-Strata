@@ -27,9 +27,21 @@ A clean, **Haru-only patch set** on top of upstream [`Niko1221/Strata`](https://
 ### Key Engine Optimizations
 - **Single-GPU Streaming Prefill (`STRATA_HARU_MAIN_STREAM_PF`)**: Streams host-resident MoE layers into double-buffered 16-expert VRAM staging buffers (`~170 MiB`) overlapped with GPU `native_expert_grouped` execution. Auto-enabled for `T >= 256` prompt prefills when host experts live in the RAM arena (not under direct-mmap, which is auto-selected when RAM headroom is < 12 GiB, e.g. 64 GB RAM with a 24 GB card); `=1` forces it on for `T >= 32`, `=0` disables it.
 - **Voice Latent Cache + Prompt Snapshot Cache**: Caches encoded `VibeVoiceCodec` reference latents across character-card changes (0 ms re-encode) and snapshots full KV + Gated DeltaNet states for instant repeated starts.
-- **Optional INT8 KV cache**: Pass `--kv int8` (or set `STRATA_HARU_KV_Q8=1`) to halve attention KV cache VRAM. The default cache uses FP16 (`--kv fp16`).
+- **Optional INT8 KV cache**: Pass `--kv int8` (or set `STRATA_HARU_KV_Q8=1`) to halve attention KV cache VRAM (`768 MiB → 396 MiB` at `--context 32768`) using per-64-element FP16-scaled INT8 blocks. This introduces a small quantization rounding error; keep the default `--kv fp16` when exact FP16 attention fidelity is preferred, and use `--kv int8` when freeing VRAM for extra GPU layers or longer contexts.
 - **Compact Non-LM Footprint (`~2.06 GiB` VRAM)**: Native CUDA `VibeVoiceCodec`, `MeanFlowHead`, `AudioProjector`, and per-row INT8 `lm_head` with exact FP32 stream-token rows leave maximum VRAM for GPU-resident MoE layers.
 - **Low-Latency WebRTC + Official React WebUI**: Supports official `haru.webrtc` (`aiortc` 20 ms Opus + jitter buffer + PLC) and `local` network profile (`133.3 ms` playout start / `60 ms` catchup) with **zero `torch` import**.
+
+### Context Length & Conversation Duration
+
+Haru runs at **7.5 frames/s** (`133.33 ms/frame`, 3,200 samples @ 24 kHz). The prompt and reference voice clip (typically ~400–600 frames) share the same `--context` budget as the conversation:
+
+| `--context` (frames) | Max Conversation Time (approx.) | Attention KV VRAM (`--kv fp16` / `--kv int8`) |
+| ---: | :--- | :--- |
+| `4096` | ~9 min | `96 MiB` / `49.5 MiB` |
+| `8192` | ~18 min | `192 MiB` / `99 MiB` |
+| `16384` | ~36 min | `384 MiB` / `198 MiB` |
+| **`32768` (default)** | **~72 min (~1 h 12 m)** | **`768 MiB` / `396 MiB`** |
+| `65536` | ~145 min (~2 h 25 m) | `1,536 MiB` / `792 MiB` |
 
 ## Quickstart
 
