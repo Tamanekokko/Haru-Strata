@@ -5740,10 +5740,10 @@ index 000000000..5048e1319
 +}  // extern "C"
 diff --git a/engine/src/haru/haru_cli.cpp b/engine/src/haru/haru_cli.cpp
 new file mode 100644
-index 000000000..950435b67
+index 000000000..0804092e3
 --- /dev/null
 +++ b/engine/src/haru/haru_cli.cpp
-@@ -0,0 +1,347 @@
+@@ -0,0 +1,368 @@
 +// src/haru/haru_cli.cpp - Zero-PyTorch standalone Haru full-duplex offline CLI (`strata-haru`).
 +#include "strata/haru/bpe_tokenizer.hpp"
 +#include "strata/haru/haru_engine.hpp"
@@ -5829,6 +5829,7 @@ index 000000000..950435b67
 +                 "  --threads <N>             CPU pool threads for host-only layers (0 = auto, default: 0)\n"
 +                 "  --context <N>             Context length in frames (default: 32768)\n"
 +                 "  --kv <fp16|int8>          Attention KV cache format (default: fp16; int8 sets STRATA_HARU_KV_Q8=1)\n"
++                 "  --dense-q8 [mode]         Quantize LM dense weights to Q8_0: all (default if omitted), safe, shexp, or off (saves ~4 GiB VRAM)\n"
 +                 "  --lm-head-int8            Quantize lm_head to per-row INT8 (saves ~0.7 GiB VRAM)\n"
 +                 "  --no-lm-head-int8         Keep lm_head in FP16 (default)\n"
 +                 "  --host-topk <1..8>        Active experts on host-only layers (default: 8; env STRATA_HOST_TOPK)\n"
@@ -5854,7 +5855,7 @@ index 000000000..950435b67
 +int main(int argc, char** argv) {
 +    EngineOptions opts;
 +    std::string system_prompt, user_wav, ref_wav, out_wav;
-+    std::string kv_opt, host_mmap_opt, stream_pf_opt;
++    std::string kv_opt, dense_q8_opt, host_mmap_opt, stream_pf_opt;
 +    double max_vram_gib = 0.0, peer_max_vram_gib = 0.0;
 +    int gpu_layers_opt = -1;
 +    int max_frames = -1;
@@ -5909,6 +5910,22 @@ index 000000000..950435b67
 +            if (kv_opt != "fp16" && kv_opt != "int8") {
 +                std::fprintf(stderr, "--kv must be fp16 or int8 (got '%s')\n", kv_opt.c_str());
 +                return 2;
++            }
++        }
++        else if (a == "--dense-q8") {
++            if (i + 1 < argc) {
++                std::string nxt = argv[i + 1];
++                if (nxt == "off" || nxt == "all" || nxt == "safe" || nxt == "shexp") {
++                    dense_q8_opt = nxt;
++                    ++i;
++                } else if (!nxt.empty() && nxt[0] != '-') {
++                    std::fprintf(stderr, "--dense-q8 must be off, all, safe, or shexp (got '%s')\n", nxt.c_str());
++                    return 2;
++                } else {
++                    dense_q8_opt = "all";
++                }
++            } else {
++                dense_q8_opt = "all";
 +            }
 +        }
 +        else if (a == "--lm-head-int8") opts.lm_head_int8 = true;
@@ -5986,6 +6003,10 @@ index 000000000..950435b67
 +    }
 +
 +    if (!kv_opt.empty()) ::setenv("STRATA_HARU_KV_Q8", kv_opt == "int8" ? "1" : "0", 1);
++    if (!dense_q8_opt.empty()) {
++        const char* val = (dense_q8_opt == "off") ? "0" : (dense_q8_opt == "all" ? "1" : dense_q8_opt.c_str());
++        ::setenv("STRATA_Q36_DENSE_Q8", val, 1);
++    }
 +    if (!host_mmap_opt.empty()) {
 +        if (host_mmap_opt == "auto") ::unsetenv("STRATA_HOST_MMAP");
 +        else ::setenv("STRATA_HOST_MMAP", host_mmap_opt == "on" ? "1" : "0", 1);

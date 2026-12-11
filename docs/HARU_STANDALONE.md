@@ -88,6 +88,7 @@ Run `python3 scripts/run_haru_webui.py --help` or `./Strata/build/strata-haru --
 | `--threads N` | `0` (auto) | Total CPU threads for host-resident MoE layers (0 = physical cores − 1; e.g. `3` on 4-core CPUs) |
 | `--context N` | `32768` | Maximum context length in frames |
 | `--kv fp16\|int8` / `STRATA_HARU_KV_Q8=1` | `fp16` | Store attention K and V in FP16 (default) or INT8 with one FP16 scale per 64 values (~half KV VRAM) |
+| `--dense-q8 [off\|all\|safe\|shexp]` / `STRATA_Q36_DENSE_Q8` | `off` | Quantize LM dense matrices to Q8_0 on load (saves ~4.0 GiB VRAM; required for 12 GB primary GPUs) |
 | `--lm-head-int8` | off / on (`--no-lm-head-int8` disables) | Per-row INT8 `lm_head` with exact FP32 stream token rows (saves ~0.7 GiB VRAM) |
 | `--host-mmap off\|on` / `STRATA_HOST_MMAP=0/1` | `off` (RAM arena) | Host experts always live in an anonymous RAM arena by default (SSD direct-mmap streaming is disabled by default). If `MemAvailable` leaves < 4 GiB OS headroom, startup fails cleanly. |
 | `--allow-oom` / `STRATA_ALLOW_OOM=1` | off | **DANGEROUS**: bypass the 4 GiB host RAM headroom pre-flight check and attempt to start anyway (may trigger OS OOM-killer or severe swap). |

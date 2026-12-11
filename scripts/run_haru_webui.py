@@ -435,6 +435,8 @@ def _apply_engine_env_flags(args: argparse.Namespace) -> None:
         os.environ["STRATA_HARU_PEER_MAX_VRAM_GIB"] = f"{args.peer_max_vram:g}"
     if getattr(args, "gpu_layers", None) is not None:
         os.environ["STRATA_HARU_GPU_LAYERS"] = str(args.gpu_layers)
+    if getattr(args, "dense_q8", None) is not None:
+        os.environ["STRATA_Q36_DENSE_Q8"] = "0" if args.dense_q8 == "off" else ("1" if args.dense_q8 == "all" else args.dense_q8)
 
 
 def main() -> None:
@@ -456,6 +458,7 @@ def main() -> None:
         "  HARU_MODEL_DIR             Default for --model-dir\n"
         "  HARU_PKG_DIR               Default for --haru-pkg\n"
         "  STRATA_HARU_KV_Q8=1        INT8 KV cache (same as --kv int8)\n"
+        "  STRATA_Q36_DENSE_Q8=1      Quantize LM dense weights to Q8_0 (same as --dense-q8; saves ~4 GiB VRAM)\n"
         "  STRATA_ALLOW_OOM=1         DANGEROUS: bypass host RAM headroom check (same as --allow-oom)\n"
         "  STRATA_HOST_MMAP=0/1       Host experts in RAM arena (0, default) or explicit direct-mmap (1)\n"
         "  STRATA_HARU_MAIN_STREAM_PF=0/1  Single-GPU streaming prefill (same as --stream-prefill)\n"
@@ -492,6 +495,8 @@ def main() -> None:
                      help="Maximum context length in frames (default: 32768)")
     eng.add_argument("--kv", choices=["fp16", "int8"], default=None,
                      help="Attention KV cache format: fp16 (default) or int8 (~half KV VRAM; sets STRATA_HARU_KV_Q8)")
+    eng.add_argument("--dense-q8", nargs="?", const="all", choices=["off", "all", "safe", "shexp"], default=None,
+                     help="Quantize LM dense weights to Q8_0 to save ~4 GiB VRAM (flag alone = all; required for 12 GB main GPU; sets STRATA_Q36_DENSE_Q8)")
     eng.add_argument("--lm-head-int8", action=argparse.BooleanOptionalAction, default=True,
                      help="Quantize lm_head to INT8 to save ~0.7 GiB VRAM (default: enabled; use --no-lm-head-int8 for FP16)")
     eng.add_argument("--host-topk", type=int, default=0,

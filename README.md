@@ -8,6 +8,8 @@ English | [日本語](README.ja.md)
 
 > **Requirements**: **Linux + NVIDIA CUDA GPU only** (V100 `sm_70` through Blackwell `sm_120`, 1GPU & 2GPU, `NVFP4` officially supported). Windows, macOS, and AMD GPUs are not supported.
 
+**Quick Links**: [Detailed CLI Flags & Options (`docs/CLI_OPTIONS.md`)](docs/CLI_OPTIONS.md) · [Verified Hardware & Benchmarks (`docs/TESTED_CONFIGS.md`)](docs/TESTED_CONFIGS.md) · [Manual Build Guide (`docs/HARU_STANDALONE.md`)](docs/HARU_STANDALONE.md)
+
 A clean, **Haru-only patch set** on top of upstream [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) enabling **zero-PyTorch C++20/CUDA** real-time full-duplex speech inference for [`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) (`Haru-122B-A10B-Preview-GGUF`).
 
 > **Unofficial Community Patch**: `Haru-Strata` is an independent project not affiliated with `Niko1221`, `higurashi-ai`, Alibaba Cloud, Microsoft, or Kyutai. See [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
@@ -22,7 +24,7 @@ A clean, **Haru-only patch set** on top of upstream [`Niko1221/Strata`](https://
 | **Single-GPU Hybrid GPU Streaming Prefill** | N/A (Full GPU only) | No (CPU prefill for host layers) | Vulkan hybrid | **Yes (Double-buffered H2D + GPU MoE)** |
 | **Non-P2P Dual-GPU Layer-Split** | TP requires NVLink/P2P | No (single GPU) | No | **Yes (Host-staged `cudaMemcpyPeerAsync`)** |
 | **Official React WebUI + WebRTC (Zero PyTorch)** | Yes | Yes (with PyTorch) | Built-in UI | **Yes (Zero-PyTorch + `aiortc` WebRTC)** |
-| **Minimum Haru-122B NVFP4 Memory** | 96 GB Blackwell GPU | ~20 GB VRAM + 64 GB RAM | 80 GB total (VRAM+RAM) | **~16–32 GB VRAM + 64 GB RAM (V100–RTX 5090)** |
+| **Minimum Haru-122B NVFP4 Memory** | 96 GB Blackwell GPU | ~20 GB VRAM + 64 GB RAM | 80 GB total (VRAM+RAM) | **24–32 GB (1GPU) or 12+12 GB (2GPU w/ `--dense-q8`) + 64 GB RAM** |
 
 ### Key Engine Optimizations
 - **Single-GPU Streaming Prefill (`STRATA_HARU_MAIN_STREAM_PF`)**: Streams host-resident MoE layers into double-buffered 16-expert VRAM staging buffers (`~170 MiB`) overlapped with GPU `native_expert_grouped` execution. Auto-enabled for `T >= 256` prompt prefills with RAM-resident host experts (the default; SSD direct-mmap streaming is disabled by default, and startup refuses cleanly if `MemAvailable` lacks 4 GiB OS headroom unless `--allow-oom` is explicitly passed); `=1` forces it on for `T >= 32`, `=0` disables it.
@@ -119,6 +121,12 @@ Open `http://localhost:8998/`, grant microphone access, and upload or record a r
 - **CFG scale (`guidance_scale`)**: Adjustable directly in the WebUI (`1.0`–`2.0`, default `1.5`, no server restart required). Higher values sharpen pronunciation and adhere more closely to the reference voice; lower values sound softer and more relaxed.
 
 For offline WAV benchmarking without Python, run `./Strata/build/strata-haru --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 --device 0 --peer -1 --lm-head-int8 --out-wav out.wav` (`./Strata/build/strata-haru --help` lists all options).
+
+## Documentation & Reference
+
+- **[Detailed CLI Flags & Environment Options (`docs/CLI_OPTIONS.md`)](docs/CLI_OPTIONS.md)** — Full explanation of every WebUI, CLI, and build flag (`--kv`, `--dense-q8`, `--max-vram`, `--peer-max-vram`, `--gpu-layers`, `--allow-oom`, `--network-profile`, etc.) and configuration recipes (including 2× 12 GB GPUs and Tailscale).
+- **[Verified Hardware Configurations & Live-Call Benchmarks (`docs/TESTED_CONFIGS.md`)](docs/TESTED_CONFIGS.md)** — Real-hardware measurements across 6 verified 1GPU / 2GPU setups (PCIe Gen3 x8/x8, 32 GB, 24 GB, 24+16 GB, and 12+12 GB).
+- **[Manual Build & WebRTC Guide (`docs/HARU_STANDALONE.md`)](docs/HARU_STANDALONE.md)** — Manual CMake commands, optional WebRTC setup, and CUDA smoke tests.
 
 ## Responsible Use & Licensing
 

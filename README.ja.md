@@ -8,6 +8,8 @@
 
 > **動作環境**: **Linux + NVIDIA CUDA GPU 専用**（V100 `sm_70` 〜 Blackwell `sm_120`、1GPU・2GPU 対応、`NVFP4` 公式サポート）。Windows・macOS・AMD GPU は非対応です。
 
+**詳細ドキュメント**: [詳細フラグ・オプション解説（`docs/CLI_OPTIONS.ja.md`）](docs/CLI_OPTIONS.ja.md) · [実機検証済み構成・ベンチマーク一覧（`docs/TESTED_CONFIGS.md`）](docs/TESTED_CONFIGS.md) · [手動ビルドガイド（英語）](docs/HARU_STANDALONE.md)
+
 上流 [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) に対するクリーンな **Haru 専用パッチセット** です。[`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) (`Haru-122B-A10B-Preview-GGUF`) のリアルタイム全二重音声対話を **PyTorch 不要の C++20/CUDA** で実行できます。
 
 > **非公式コミュニティパッチ**: `Haru-Strata` は独立したプロジェクトであり、`Niko1221`、`higurashi-ai`、Alibaba Cloud、Microsoft、Kyutai とは無関係です。詳細は [`LICENSE`](LICENSE) および [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) を参照してください。
@@ -22,7 +24,7 @@
 | **単一 GPU ハイブリッド・ストリーミング Prefill** | 対象外（全層 GPU 前提） | 非対応（ホスト層は CPU prefill） | Vulkan ハイブリッド | **対応（ダブルバッファ H2D + GPU MoE）** |
 | **非 P2P デュアル GPU レイヤ分割** | TP は NVLink/P2P 必須 | 非対応（単一 GPU） | 非対応 | **対応（ホスト経由 `cudaMemcpyPeerAsync`）** |
 | **公式 React WebUI + WebRTC（Zero PyTorch）** | 対応 | 対応（PyTorch あり） | 内蔵 UI | **対応（Zero-PyTorch + `aiortc` WebRTC）** |
-| **Haru-122B NVFP4 最小メモリ目安** | 96 GB Blackwell GPU | 約 20 GB VRAM + 64 GB RAM | 合計 80 GB（VRAM+RAM） | **約 16–32 GB VRAM + 64 GB RAM（V100–RTX 5090）** |
+| **Haru-122B NVFP4 最小メモリ目安** | 96 GB Blackwell GPU | 約 20 GB VRAM + 64 GB RAM | 合計 80 GB（VRAM+RAM） | **1GPU: 24–32 GB / 2GPU: 12+12 GB（`--dense-q8`併用）+ 64 GB RAM** |
 
 ### 主なエンジン最適化
 - **単一 GPU ストリーミング Prefill（`--stream-prefill` / `STRATA_HARU_MAIN_STREAM_PF`）**: ホスト常駐の MoE 層を 16 エキスパート単位のダブルバッファ VRAM ステージング領域（約 170 MiB）へ転送しつつ、GPU の `native_expert_grouped` 実行とオーバーラップさせます。既定ではホスト層を常に RAM アリーナへ常駐させ（SSD 経由の direct-mmap ストリーミングは自動有効化しません）、`T >= 256` のプロンプトで自動有効化されます。空き RAM（`MemAvailable`）の余裕が 4 GiB 未満の場合は OOM 防止のため起動を拒否します（OOM／スワップ覚悟で強制起動する場合のみ `--allow-oom` を指定）。`on` / `=1` で `T >= 32` から強制有効、`off` / `=0` で無効化できます。
@@ -119,6 +121,12 @@ CPU スレッド数は既定で自動選択されます（物理コア数 − 1�
 - **CFG scale（`guidance_scale`）について**: WebUI から再起動なしで調整できます（範囲 `1.0`〜`2.0`、既定 `1.5`）。上げるほど発音が明瞭になり参照音声への忠実度が増し、下げるほど柔らかく自然な抑揚になります。
 
 Python を使わずにオフライン WAV ベンチマークを実行する場合は、`./Strata/build/strata-haru --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 --device 0 --peer -1 --lm-head-int8 --out-wav out.wav` を実行します（全オプションは `./Strata/build/strata-haru --help`）。
+
+## ドキュメント・参考資料
+
+- **[詳細フラグ・環境変数リファレンス（`docs/CLI_OPTIONS.ja.md`）](docs/CLI_OPTIONS.ja.md)** — WebUI / CLI / ビルドスクリプトの全フラグ（`--kv`、`--dense-q8`、`--max-vram`、`--peer-max-vram`、`--gpu-layers`、`--allow-oom`、`--network-profile` 等）の詳細解説と、12GB×2・Tailscale 向けなどの構成別レシピ。
+- **[実機検証済み構成・ベンチマーク一覧（`docs/TESTED_CONFIGS.md`）](docs/TESTED_CONFIGS.md)** — PCIe Gen3 x8/x8（PHB）環境での 1GPU（32GB / 24GB）・2GPU（32+32GB / 24+24GB / 24+16GB / 12+12GB）全 6 構成の実測データと会話ログ結果。
+- **[手動ビルド・WebRTC ガイド（英語・`docs/HARU_STANDALONE.md`）](docs/HARU_STANDALONE.md)** — 手動 CMake 手順、WebRTC 追加設定、CUDA スモークテスト。
 
 ## 利用上の注意・ライセンス
 
