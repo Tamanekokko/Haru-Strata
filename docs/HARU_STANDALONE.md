@@ -89,7 +89,8 @@ Run `python3 scripts/run_haru_webui.py --help` or `./Strata/build/strata-haru --
 | `--context N` | `32768` | Maximum context length in frames |
 | `--kv fp16\|int8` / `STRATA_HARU_KV_Q8=1` | `fp16` | Store attention K and V in FP16 (default) or INT8 with one FP16 scale per 64 values (~half KV VRAM) |
 | `--lm-head-int8` | off / on (`--no-lm-head-int8` disables) | Per-row INT8 `lm_head` with exact FP32 stream token rows (saves ~0.7 GiB VRAM) |
-| `--host-mmap auto\|on\|off` / `STRATA_HOST_MMAP=0/1` | `auto` | Host experts via direct-mmap GGUF instead of a RAM arena (`auto` engages direct-mmap when RAM headroom < 12 GiB: with 64 GB RAM a 32 GB card stays on the faster arena, a 24 GB card uses direct-mmap) |
+| `--host-mmap off\|on` / `STRATA_HOST_MMAP=0/1` | `off` (RAM arena) | Host experts always live in an anonymous RAM arena by default (SSD direct-mmap streaming is disabled by default). If `MemAvailable` leaves < 4 GiB OS headroom, startup fails cleanly. |
+| `--allow-oom` / `STRATA_ALLOW_OOM=1` | off | **DANGEROUS**: bypass the 4 GiB host RAM headroom pre-flight check and attempt to start anyway (may trigger OS OOM-killer or severe swap). |
 | `--stream-prefill auto\|on\|off` / `STRATA_HARU_MAIN_STREAM_PF=0/1` | `auto` | Single-GPU streaming prefill of host MoE layers (`auto`: `T >= 256` with RAM-arena experts; `on`/`1` forces on, `off`/`0` disables) |
 | `--temperature N` | N/A / `0.7` | Text sampling temperature. Use `0` to pick the most likely token. |
 | `--top-k N` | N/A / `25` | Cap the number of text token candidates. Use `0` to include all candidates. |

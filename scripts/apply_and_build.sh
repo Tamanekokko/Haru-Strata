@@ -87,8 +87,8 @@ else
     if [[ -n "$(git -C "${STRATA_DIR}" status --porcelain)" ]]; then
         if [[ "${HARU_FORCE_REAPPLY:-0}" == "1" ]]; then
             echo "      Existing Strata tree has an older patch or local edits; resetting (HARU_FORCE_REAPPLY=1) ..."
-            git -C "${STRATA_DIR}" checkout -- .
-            git -C "${STRATA_DIR}" clean -fd
+            git -C "${STRATA_DIR}" reset --hard "${BASE_COMMIT}"
+            git -C "${STRATA_DIR}" clean -fd -e build
             git -C "${STRATA_DIR}" apply --check "${PATCH_FILE}"
             git -C "${STRATA_DIR}" apply --whitespace=nowarn "${PATCH_FILE}"
         else

@@ -25,7 +25,7 @@
 | **Haru-122B NVFP4 最小メモリ目安** | 96 GB Blackwell GPU | 約 20 GB VRAM + 64 GB RAM | 合計 80 GB（VRAM+RAM） | **約 16–32 GB VRAM + 64 GB RAM（V100–RTX 5090）** |
 
 ### 主なエンジン最適化
-- **単一 GPU ストリーミング Prefill（`--stream-prefill` / `STRATA_HARU_MAIN_STREAM_PF`）**: ホスト常駐の MoE 層を 16 エキスパート単位のダブルバッファ VRAM ステージング領域（約 170 MiB）へ転送しつつ、GPU の `native_expert_grouped` 実行とオーバーラップさせます。ホスト側エキスパートが RAM アリーナ上にあるとき、`T >= 256` のプロンプトで自動有効化されます（空き RAM の余裕が 12 GiB 未満の環境、例: 64 GB RAM + 24 GB GPU では direct-mmap が自動選択されます）。`on` / `=1` で `T >= 32` から強制有効、`off` / `=0` で無効化できます。
+- **単一 GPU ストリーミング Prefill（`--stream-prefill` / `STRATA_HARU_MAIN_STREAM_PF`）**: ホスト常駐の MoE 層を 16 エキスパート単位のダブルバッファ VRAM ステージング領域（約 170 MiB）へ転送しつつ、GPU の `native_expert_grouped` 実行とオーバーラップさせます。既定ではホスト層を常に RAM アリーナへ常駐させ（SSD 経由の direct-mmap ストリーミングは自動有効化しません）、`T >= 256` のプロンプトで自動有効化されます。空き RAM（`MemAvailable`）の余裕が 4 GiB 未満の場合は OOM 防止のため起動を拒否します（OOM／スワップ覚悟で強制起動する場合のみ `--allow-oom` を指定）。`on` / `=1` で `T >= 32` から強制有効、`off` / `=0` で無効化できます。
 - **声の Latent キャッシュ + プロンプトスナップショットキャッシュ**: キャラクターカード変更時も `VibeVoiceCodec` の参照音声エンコード結果をキャッシュして再利用（0 ms）し、KV + Gated DeltaNet 状態全体のスナップショットにより再開始を高速化します。
 - **オプションの INT8 KV キャッシュ**: `--kv int8`（または `STRATA_HARU_KV_Q8=1`）で、64 要素ごとに FP16 スケールを持つ対称 INT8 量子化により Attention KV キャッシュ VRAM を約半分（`--context 32768` で `768 MiB → 396 MiB`）に削減できます。わずかな量子化丸め誤差が入るため、精度最優先なら既定の `--kv fp16`、VRAM 節約や長コンテキスト優先なら `--kv int8` を選んでください。
 - **省 VRAM な非 LM モジュール（約 2.06 GiB VRAM）**: ネイティブ CUDA 実装の `VibeVoiceCodec`、`MeanFlowHead`、`AudioProjector`、およびストリーム制御トークン行を FP32 のまま高精度保持する行単位 INT8 `lm_head` により、GPU 常駐 MoE 層のための VRAM を最大限に確保します。

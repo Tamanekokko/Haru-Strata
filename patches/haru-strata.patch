@@ -5740,10 +5740,10 @@ index 000000000..5048e1319
 +}  // extern "C"
 diff --git a/engine/src/haru/haru_cli.cpp b/engine/src/haru/haru_cli.cpp
 new file mode 100644
-index 000000000..66f340747
+index 000000000..b51ec58c5
 --- /dev/null
 +++ b/engine/src/haru/haru_cli.cpp
-@@ -0,0 +1,314 @@
+@@ -0,0 +1,318 @@
 +// src/haru/haru_cli.cpp - Zero-PyTorch standalone Haru full-duplex offline CLI (`strata-haru`).
 +#include "strata/haru/bpe_tokenizer.hpp"
 +#include "strata/haru/haru_engine.hpp"
@@ -5833,7 +5833,8 @@ index 000000000..66f340747
 +                 "  --no-lm-head-int8         Keep lm_head in FP16 (default)\n"
 +                 "  --host-topk <1..8>        Active experts on host-only layers (default: 8; env STRATA_HOST_TOPK)\n"
 +                 "  --reserve-gib <G>         VRAM kept free on the primary GPU in GiB (default: 0.5)\n"
-+                 "  --host-mmap <auto|on|off> Host expert storage (auto: direct-mmap when RAM headroom < 12 GiB; env STRATA_HOST_MMAP)\n"
++                 "  --host-mmap <off|on>      Host expert storage: off = RAM arena (default; SSD streaming disabled), on = explicit direct-mmap\n"
++                 "  --allow-oom               DANGEROUS: bypass host RAM headroom check (may trigger OS OOM-killer or swap; env STRATA_ALLOW_OOM=1)\n"
 +                 "  --stream-prefill <auto|on|off>\n"
 +                 "                            Single-GPU streaming prefill (auto: RAM arena & T>=256; env STRATA_HARU_MAIN_STREAM_PF)\n"
 +                 "\n"
@@ -5853,6 +5854,7 @@ index 000000000..66f340747
 +    std::string kv_opt, host_mmap_opt, stream_pf_opt;
 +    int max_frames = -1;
 +    bool speak_first = false;
++    bool allow_oom = false;
 +    uint64_t seed = 42;
 +
 +    for (int i = 1; i < argc; ++i) {
@@ -5927,10 +5929,11 @@ index 000000000..66f340747
 +        else if (a == "--host-mmap") {
 +            host_mmap_opt = need("--host-mmap");
 +            if (host_mmap_opt != "auto" && host_mmap_opt != "on" && host_mmap_opt != "off") {
-+                std::fprintf(stderr, "--host-mmap must be auto, on, or off (got '%s')\n", host_mmap_opt.c_str());
++                std::fprintf(stderr, "--host-mmap must be off or on (got '%s')\n", host_mmap_opt.c_str());
 +                return 2;
 +            }
 +        }
++        else if (a == "--allow-oom") allow_oom = true;
 +        else if (a == "--stream-prefill") {
 +            stream_pf_opt = need("--stream-prefill");
 +            if (stream_pf_opt != "auto" && stream_pf_opt != "on" && stream_pf_opt != "off") {
@@ -5961,6 +5964,7 @@ index 000000000..66f340747
 +        if (host_mmap_opt == "auto") ::unsetenv("STRATA_HOST_MMAP");
 +        else ::setenv("STRATA_HOST_MMAP", host_mmap_opt == "on" ? "1" : "0", 1);
 +    }
++    if (allow_oom) ::setenv("STRATA_ALLOW_OOM", "1", 1);
 +    if (!stream_pf_opt.empty()) {
 +        if (stream_pf_opt == "auto") ::unsetenv("STRATA_HARU_MAIN_STREAM_PF");
 +        else ::setenv("STRATA_HARU_MAIN_STREAM_PF", stream_pf_opt == "on" ? "1" : "0", 1);
@@ -12187,7 +12191,7 @@ index 000000000..5237046d4
 +
 +}  // namespace strata::qwen35::hot_cache
 diff --git a/engine/src/qwen35/q36_engine.cu b/engine/src/qwen35/q36_engine.cu
-index 2318ee27c..29e68cdb9 100644
+index 2318ee27c..f14039b3b 100644
 --- a/engine/src/qwen35/q36_engine.cu
 +++ b/engine/src/qwen35/q36_engine.cu
 @@ -20,7 +20,9 @@
@@ -15331,7 +15335,7 @@ index 2318ee27c..29e68cdb9 100644
      CK(cudaDeviceSynchronize());
      if (mtp_only)
          std::fprintf(stderr, "strata-q36: every main layer's routed experts in VRAM (%.2f GiB); the MTP block's: %d of "
-@@ -3201,6 +4986,542 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
+@@ -3201,6 +4986,556 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
  #endif
  }
  
@@ -15596,34 +15600,48 @@ index 2318ee27c..29e68cdb9 100644
 +        return 0;
 +#endif
 +    };
++    // Host experts stay in anonymous RAM by default (SSD direct-mmap streaming is never auto-enabled because
++    // page-cache eviction causes severe NVMe thrashing and non-realtime decode). Only explicit STRATA_HOST_MMAP=1
++    // enables direct-mmap. If MemAvailable does not have enough headroom for the RAM arena, fail cleanly unless
++    // STRATA_ALLOW_OOM=1 (--allow-oom) is explicitly passed.
 +    bool use_direct_mmap = false;
 +    if (const char* hm = std::getenv("STRATA_HOST_MMAP"); hm && *hm) {
 +        use_direct_mmap = std::atoi(hm) != 0;
-+    } else {
++    }
++    const char* allow_oom_env = std::getenv("STRATA_ALLOW_OOM");
++    const bool allow_oom = (allow_oom_env && *allow_oom_env && std::atoi(allow_oom_env) != 0);
++    if (!use_direct_mmap) {
++        constexpr size_t kMinRamHeadroom = 4ull << 30;
 +        const size_t avail = linux_mem_avail_bytes();
-+        // Auto-engage zero-copy direct-mmap GGUF when anonymous host experts would leave < 12 GiB RAM headroom
-+        // for OS page cache + model buffers (prevents swap thrashing on 64 GB RAM machines). The arena itself costs
-+        // only ~1 GiB beyond `host` (measured: 64 GB RAM + 32 GB V100, host 43 GiB, MemAvailable 58.5 -> 14.9 GiB
-+        // at the low point), and direct-mmap is far slower there (417-token prefill ~110 s vs 8.5 s with the arena's
-+        // streaming prefill, decode RTF ~1.5 vs 0.52), so 12 GiB keeps 32 GB-VRAM cards on the arena while a 24 GB
-+        // card (~51 GiB of host experts) still falls back to direct-mmap. STRATA_HOST_MMAP=0/1 overrides.
-+        if (avail > 0 && host + (12ull << 30) > avail) {
-+            use_direct_mmap = true;
-+            std::fprintf(stderr,
-+                         "strata-q36: auto-enabling direct-mmap host experts (need %.2f GiB, MemAvailable %.2f GiB)\n",
-+                         (double) host / (1 << 30), (double) avail / (1 << 30));
++        if (avail > 0 && host + kMinRamHeadroom > avail) {
++            char msg[512];
++            std::snprintf(
++                msg, sizeof(msg),
++                "insufficient host RAM for RAM-resident host experts (need %.2f GiB + %.1f GiB OS headroom, "
++                "MemAvailable %.2f GiB). Free RAM or reduce host layers (more GPU VRAM / --kv int8 / "
++                "STRATA_Q36_DENSE_Q8=1), or pass --allow-oom (STRATA_ALLOW_OOM=1) to force startup at OOM/swap risk.",
++                (double) host / (1 << 30), (double) kMinRamHeadroom / (1 << 30), (double) avail / (1 << 30));
++            if (!allow_oom) {
++                err = msg;
++                return false;
++            }
++            std::fprintf(stderr, "strata-q36: WARNING (--allow-oom): %s\n", msg);
 +        }
 +    }
 +    uint8_t* arena = nullptr;
 +    if (!use_direct_mmap) {
 +        if (!E.host_blobs_buf.allocate(host)) {
-+            std::fprintf(stderr,
-+                         "strata-q36: anonymous host arena (%zu MiB) failed; falling back to direct-mmap GGUF\n",
-+                         host >> 20);
-+            use_direct_mmap = true;
-+        } else {
-+            arena = E.host_blobs_buf.data();
++            char msg[384];
++            std::snprintf(
++                msg, sizeof(msg),
++                "failed to allocate anonymous RAM arena (%.2f GiB). Free RAM or reduce host layers "
++                "(more GPU VRAM / --kv int8 / STRATA_Q36_DENSE_Q8=1); SSD direct-mmap is disabled by default "
++                "(pass --allow-oom / STRATA_ALLOW_OOM=1 only to bypass the preflight headroom check).",
++                (double) host / (1 << 30));
++            err = msg;
++            return false;
 +        }
++        arena = E.host_blobs_buf.data();
 +    }
 +    const size_t pkt_ids_off_est = ((N * sizeof(float) + 15) & ~(size_t) 15);
 +    const size_t pkt_ewts_off_est = pkt_ids_off_est + ((Kp * sizeof(int32_t) + 15) & ~(size_t) 15);
@@ -15874,7 +15892,7 @@ index 2318ee27c..29e68cdb9 100644
  // ------------------------------------------------------------------------------------------------ sampling
  using strata::qwen35::Sampling;
  
-@@ -3962,7 +6283,19 @@ int strata::qwen35::run(int argc, char** argv) {
+@@ -3962,7 +6297,19 @@ int strata::qwen35::run(int argc, char** argv) {
          else if (a == "--cpu-threads") cpu_threads = std::atoi(next().c_str());
          else if (a == "--expert-slots") expert_slots = std::atoi(next().c_str());
          else if (a == "--hybrid-rows") hybrid_rows = std::atoi(next().c_str());
@@ -15895,7 +15913,7 @@ index 2318ee27c..29e68cdb9 100644
              // serve passes the config's args plus a few of its own: one this engine does not have is said and skipped
              // (with its value), not fatal
              const bool val = i + 1 < argc && std::string(argv[i + 1]).rfind("--", 0) != 0;
-@@ -4186,3 +6519,1493 @@ int strata::qwen35::run(int argc, char** argv) {
+@@ -4186,3 +6533,1502 @@ int strata::qwen35::run(int argc, char** argv) {
                   gen.size() / (ms_since(t1) / 1000.0));
      return 0;
  }
@@ -16197,6 +16215,15 @@ index 2318ee27c..29e68cdb9 100644
 +        CK(cudaMemGetInfo(&pfr, &ptot));
 +        CK(cudaSetDevice(dev));
 +        peer_budget = budget(pfr, pres_gib);
++        const double peer_max_vram_gib = env_gib("STRATA_HARU_PEER_MAX_VRAM_GIB", 0.0);
++        if (peer_max_vram_gib > 0.0) {
++            const size_t pused_now = ptot > pfr ? (ptot - pfr) : (size_t) 0;
++            const size_t pcap_bytes = (size_t) (peer_max_vram_gib * (double) (1ull << 30));
++            const size_t pkeep_bytes = (size_t) (std::max(0.0, pres_gib) * (double) (1ull << 30));
++            const size_t pcap_budget =
++                pcap_bytes > pused_now + pkeep_bytes ? (pcap_bytes - pused_now - pkeep_bytes) : (size_t) 0;
++            if (pcap_budget < peer_budget) peer_budget = pcap_budget;
++        }
 +    }
 +    std::fprintf(stderr, "strata-q36 (haru): device %d, peer %d, PyTorch's card %d; expert budgets %.2f / %.2f GiB (%.1f / %.1f GiB "
 +                 "kept free), context %d, batch %d (gpu_expert_layers=%d from the caller, not used)\n", dev, peer, torch_dev,
