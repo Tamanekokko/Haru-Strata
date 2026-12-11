@@ -97,9 +97,11 @@ python3 scripts/run_haru_webui.py \
   --host 127.0.0.1 --port 8998
 ```
 
-CPU thread count is auto-selected by default (physical cores − 1; e.g. pass `--threads 3` explicitly on a 4-core CPU). Add `--kv int8` to halve attention KV cache VRAM. Run `python3 scripts/run_haru_webui.py --help` to list all options and defaults.
+CPU thread count is auto-selected by default (physical cores − 1; e.g. pass `--threads 3` explicitly on a 4-core CPU so 1 core remains free for WebSocket/Opus I/O). Add `--kv int8` to halve attention KV cache VRAM. Run `python3 scripts/run_haru_webui.py --help` to list all options and defaults.
 
-Open `http://localhost:8998/`, grant microphone access, and upload or record a reference voice. Use **Advanced settings** (**詳細設定**) to change sampling and speech onset bias for new conversations. [WebUI and optional WebRTC setup](docs/HARU_STANDALONE.md#official-haru-react-webui-zero-pytorch)
+> **Tailscale / Remote / Mobile access**: Use **`--network-profile internet`** (the default; thicker 267 ms playout buffer) instead of `--network-profile local` to prevent audio dropouts over higher-jitter links. On 4-core CPUs, also pass `--threads 3`. You can also switch the browser's network profile (`internet` / `local`) from **⚙ Advanced settings** (**⚙ 詳細設定**) in the top-right corner of the WebUI.
+
+Open `http://localhost:8998/`, grant microphone access, and upload or record a reference voice. Use **⚙ Advanced settings** (**⚙ 詳細設定**, top-right) to change sampling, speech onset bias, and network buffering profile for new conversations. [WebUI and optional WebRTC setup](docs/HARU_STANDALONE.md#official-haru-react-webui-zero-pytorch)
 
 For offline WAV benchmarking without Python, run `./Strata/build/strata-haru --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 --device 0 --peer -1 --lm-head-int8 --out-wav out.wav` (`./Strata/build/strata-haru --help` lists all options).
 

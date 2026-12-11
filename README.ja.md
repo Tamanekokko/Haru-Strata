@@ -97,9 +97,11 @@ python3 scripts/run_haru_webui.py \
   --host 127.0.0.1 --port 8998
 ```
 
-CPU スレッド数は既定で自動選択されます（物理コア数 − 1。4 コア CPU などでは `--threads 3` の明示指定も有効です）。`--kv int8` を付けると KV キャッシュ VRAM を約半分に抑えられます。全オプションと既定値は `python3 scripts/run_haru_webui.py --help` で確認できます。
+CPU スレッド数は既定で自動選択されます（物理コア数 − 1。4 コア CPU では WebSocket / Opus 処理用に 1 コア空けるため `--threads 3` の明示指定を推奨します）。`--kv int8` を付けると KV キャッシュ VRAM を約半分に抑えられます。全オプションと既定値は `python3 scripts/run_haru_webui.py --help` で確認できます。
 
-ブラウザで `http://localhost:8998/` を開き、マイクを許可して参照音声をアップロードまたは録音してください。右下の **詳細設定**（**Advanced settings**）から、次回会話以降のサンプリング設定や話し始めやすさ（`eop_bias`）を変更できます。WebRTC を有効にする手順は [WebUI / WebRTC ガイド](docs/HARU_STANDALONE.md#official-haru-react-webui-zero-pytorch) を参照してください。
+> **Tailscale / リモート / スマホ経由で接続する場合**: 音切れやバッファ欠落を防ぐため、`--network-profile local` ではなく **`--network-profile internet`**（既定値・267 ms バッファ）で起動してください。4 コア CPU では `--threads 3` も併せて指定すると安定します。接続プロファイル（`internet` / `local`）は WebUI 右上の **⚙ 詳細設定** からも切り替えられます。
+
+ブラウザで `http://localhost:8998/` を開き、マイクを許可して参照音声をアップロードまたは録音してください。右上の **⚙ 詳細設定**（**⚙ Advanced settings**）から、次回会話以降のサンプリング設定・話し始めやすさ（`eop_bias`）・接続プロファイルを変更できます。WebRTC を有効にする手順は [WebUI / WebRTC ガイド](docs/HARU_STANDALONE.md#official-haru-react-webui-zero-pytorch) を参照してください。
 
 Python を使わずにオフライン WAV ベンチマークを実行する場合は、`./Strata/build/strata-haru --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 --device 0 --peer -1 --lm-head-int8 --out-wav out.wav` を実行します（全オプションは `./Strata/build/strata-haru --help`）。
 

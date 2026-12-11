@@ -584,7 +584,10 @@ def main() -> None:
     session_defaults = SessionSettings()
     defaults = {key: getattr(opts, key, getattr(session_defaults, key, 0.0)) for key in SAMPLING_FIELDS}
     startup_overrides = {key: value for key, value in sampling.items() if key not in raw_opts}
-    app = build_app_with_sampling(server, {**defaults, **sampling}, startup_overrides, args.language, SessionSettings)
+    app = build_app_with_sampling(
+        server, {**defaults, **sampling}, startup_overrides, args.language, SessionSettings,
+        startup_network_profile=args.network_profile,
+    )
 
     async def _on_cleanup(_app: web.Application) -> None:
         # Issue #42 / #67: always serialize destroy on the worker thread and wait for active

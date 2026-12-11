@@ -19,6 +19,10 @@ SAMPLING_FIELDS = ("temperature", "top_k", "top_p", "seed", "eop_bias")
 _COOKIE = "haru_strata_sampling"
 _PAGE = "/sampling-settings"
 _REQUEST_SAMPLING = contextvars.ContextVar("haru_request_sampling", default=None)
+_NETWORK_PROFILE_PLAYOUT = {
+    "internet": {"playout_start_ms": 2000.0 * 3200 / 24000, "catchup_target_ms": 1000.0 * 3200 / 24000 + 100.0, "mic_frames_per_page": 2},
+    "local": {"playout_start_ms": 1000.0 * 3200 / 24000, "catchup_target_ms": 60.0, "mic_frames_per_page": 1},
+}
 
 
 def validate_sampling(values):
@@ -55,10 +59,16 @@ def _parse_sampling(values, japanese=False, *, stored=False):
             label = "話し始めやすさ" if japanese and name == "eop_bias" else name.replace("_", "-")
             message = f"{label} の値を確認してください。" if japanese else f"Check the value for {label}."
             raise ValueError(message) from None
+    net_raw = str(values.get("network_profile", "")).strip()
+    if net_raw:
+        if net_raw not in _NETWORK_PROFILE_PLAYOUT:
+            message = "接続プロファイルの値を確認してください。" if japanese else "Check the value for network-profile."
+            raise ValueError(message)
+        parsed["network_profile"] = net_raw
     return parsed
 
 
-def _browser_sampling(request):
+def _browser_prefs(request):
     try:
         values = json.loads(request.cookies.get(_COOKIE, "null"))
         return _parse_sampling(values, stored=True) if isinstance(values, dict) else {}
@@ -66,17 +76,25 @@ def _browser_sampling(request):
         return {}
 
 
+def _browser_sampling(request):
+    return {k: v for k, v in _browser_prefs(request).items() if k in SAMPLING_FIELDS}
+
+
+def _browser_network_profile(request):
+    return _browser_prefs(request).get("network_profile")
+
+
 def apply_request_sampling(settings):
     apply = _REQUEST_SAMPLING.get()
     return apply(settings) if apply else settings
 
 
-def _sampling_page(values, japanese, saved=False, reset=False, error=None):
+def _sampling_page(values, japanese, saved=False, reset=False, error=None, startup_network_profile="internet"):
     title = "詳細設定" if japanese else "Advanced settings"
-    description = ("このブラウザで次に始める会話に適用されます。" if japanese
-                   else "Applies to the next conversation you start in this browser.")
+    description = ("このブラウザで次に始める会話に適用されます（接続プロファイルはページ再読み込み後に反映）。" if japanese
+                   else "Applies to the next conversation in this browser (reload the page after changing Network profile).")
     save = "保存" if japanese else "Save"
-    reset = "起動時の設定に戻す" if japanese else "Use startup defaults"
+    reset_label = "起動時の設定に戻す" if japanese else "Use startup defaults"
     hints = (
         ("0 で最も確率の高い候補を選択", "0 ですべての候補を対象にする", "0 より大きく 1 以下", "空欄でランダム",
          "0 が標準。正にすると沈黙時に話し始めやすく、負にすると待ちやすくなります。")
@@ -98,6 +116,27 @@ def _sampling_page(values, japanese, saved=False, reset=False, error=None):
         fields.append(f'<label for="{name}">{label}</label>'
                       f'<input id="{name}" name="{name}" value="{value}" {attributes} aria-describedby="{name}-hint">'
                       f'<small id="{name}-hint">{hint}</small>')
+    cur_net = str(values.get("network_profile") or "")
+    net_label = "接続プロファイル（音切れ対策）" if japanese else "Network profile (buffering)"
+    net_hint = (
+        f"サーバ起動時: {html.escape(startup_network_profile)}。Tailscale / スマホ / 遠隔接続では「internet」を推奨（音切れ防止）。"
+        if japanese else
+        f"Server startup: {html.escape(startup_network_profile)}. Use 'internet' over Tailscale, mobile, or remote links to prevent audio dropouts."
+    )
+    net_opts = [
+        ("", f"サーバ起動時の設定（{startup_network_profile}）" if japanese else f"Server default ({startup_network_profile})"),
+        ("internet", "internet（Tailscale / リモート推奨・バッファ厚め）" if japanese else "internet (Tailscale / remote — thicker buffer)"),
+        ("local", "local（同一PC / 低遅延LAN向け）" if japanese else "local (same-machine localhost / low-jitter LAN)"),
+    ]
+    opt_html = "".join(
+        f'<option value="{html.escape(val)}"{" selected" if cur_net == val else ""}>{html.escape(text)}</option>'
+        for val, text in net_opts
+    )
+    fields.append(
+        f'<label for="network_profile">{net_label}</label>'
+        f'<select id="network_profile" name="network_profile" aria-describedby="network_profile-hint">{opt_html}</select>'
+        f'<small id="network_profile-hint">{net_hint}</small>'
+    )
     status = ""
     if error:
         status = f'<p class="status" role="alert">{html.escape(error)}</p>'
@@ -116,8 +155,9 @@ main {{ max-width: 30rem; margin: 0 auto; }}
 main > p:first-child {{ margin-block: 0 16px; }}
 form {{ display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }}
 label {{ font-weight: 650; }}
-input, button {{ font: inherit; padding: 7px 10px; border-radius: 6px; border: 1px solid GrayText; }}
+input, select, button {{ font: inherit; padding: 7px 10px; border-radius: 6px; border: 1px solid GrayText; }}
 input {{ width: min(100%, 16rem); box-sizing: border-box; }}
+select {{ width: 100%; box-sizing: border-box; background: Canvas; color: CanvasText; }}
 small {{ margin-bottom: 10px; }}
 .actions {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }}
 .primary {{ background: CanvasText; color: Canvas; }}
@@ -130,7 +170,7 @@ small {{ margin-bottom: 10px; }}
 {''.join(fields)}
 <div class="actions">
 <button class="primary" type="submit">{save}</button>
-<button type="submit" name="reset" value="1" formnovalidate>{reset}</button>
+<button type="submit" name="reset" value="1" formnovalidate>{reset_label}</button>
 </div>
 </form>
 </main>
@@ -139,20 +179,24 @@ small {{ margin-bottom: 10px; }}
                         status=400 if error else 200)
 
 
-def build_app_with_sampling(server, defaults, startup_overrides, language, session_settings_cls):
+def build_app_with_sampling(server, defaults, startup_overrides, language, session_settings_cls,
+                            startup_network_profile="internet"):
     japanese = language == "ja"
     original_index = server.handle_index
     original_create_session = server.handle_create_session
+    original_config = getattr(server, "handle_config", None)
     index_path = Path(server.static_dir) / "index.html"
     label = "詳細設定" if japanese else "Advanced settings"
+    btn_label = f"⚙ {label}"
     close = "閉じる" if japanese else "Close"
     panel = (
         '<style>'
-        '#haru-advanced-tab{position:fixed;right:12px;bottom:0;z-index:9;padding:8px 14px;'
-        'border:1px solid GrayText;border-bottom:0;border-radius:10px 10px 0 0;'
-        'color:CanvasText;background:Canvas;font:600 14px/1.5 system-ui,sans-serif;cursor:pointer}'
+        '#haru-advanced-tab{position:fixed;top:12px;right:16px;z-index:20;padding:8px 16px;'
+        'border:1px solid #111827;border-radius:999px;color:#ffffff;background:#111827;'
+        'box-shadow:0 2px 10px rgb(0 0 0 / .18);font:600 14px/1.4 system-ui,sans-serif;cursor:pointer}'
+        '#haru-advanced-tab:hover{background:#1f2937}'
         '#haru-advanced{box-sizing:border-box;width:min(32rem,calc(100% - 24px));'
-        'height:min(46rem,calc(100% - 24px));max-height:none;padding:0;border:1px solid GrayText;'
+        'height:min(48rem,calc(100% - 24px));max-height:none;padding:0;border:1px solid GrayText;'
         'border-radius:14px;color:CanvasText;background:Canvas;font:16px/1.5 system-ui,sans-serif}'
         '#haru-advanced[open]{display:flex;flex-direction:column}'
         '#haru-advanced::backdrop{background:rgb(0 0 0 / .35)}'
@@ -161,7 +205,7 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
         '#haru-advanced button{font:inherit;padding:3px 10px;cursor:pointer}'
         '#haru-advanced iframe{border:0;width:100%;flex:1;min-height:0}'
         '</style>'
-        f'<button type="button" id="haru-advanced-tab" aria-haspopup="dialog" aria-controls="haru-advanced">{label}</button>'
+        f'<button type="button" id="haru-advanced-tab" aria-haspopup="dialog" aria-controls="haru-advanced">{btn_label}</button>'
         '<dialog id="haru-advanced" aria-labelledby="haru-advanced-title">'
         f'<header><strong id="haru-advanced-title">{label}</strong>'
         f'<form method="dialog"><button autofocus>{close}</button></form></header>'
@@ -191,6 +235,19 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
             return await original_index(request)
         return web.Response(text=index_html, content_type="text/html", headers={"Cache-Control": "no-cache"})
 
+    async def handle_config(request):
+        response = await original_config(request)
+        net = _browser_network_profile(request)
+        if net in _NETWORK_PROFILE_PLAYOUT and response.status == 200 and response.text:
+            try:
+                cfg = json.loads(response.text)
+                if isinstance(cfg, dict):
+                    cfg["playout"] = dict(_NETWORK_PROFILE_PLAYOUT[net])
+                    return web.json_response(cfg, headers={"Cache-Control": "no-store"})
+            except ValueError:
+                pass
+        return response
+
     async def handle_create_session(request):
         overrides = {**startup_overrides, **_browser_sampling(request)}
 
@@ -216,10 +273,11 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
 
     async def get_settings(request):
         return _sampling_page(
-            {**defaults, **_browser_sampling(request)},
+            {**defaults, **_browser_prefs(request)},
             japanese,
             saved=request.query.get("saved") == "1",
             reset=request.query.get("reset") == "1",
+            startup_network_profile=startup_network_profile,
         )
 
     async def save_settings(request):
@@ -247,7 +305,7 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
             try:
                 values = _parse_sampling(form, japanese)
             except ValueError as exc:
-                return _sampling_page(form, japanese, error=str(exc))
+                return _sampling_page(form, japanese, error=str(exc), startup_network_profile=startup_network_profile)
             response = web.HTTPSeeOther(location=f"{_PAGE}?saved=1")
             # Store decimal strings so 64-bit seeds round-trip without JavaScript precision loss.
             cookie = json.dumps({key: "" if value is None else str(value) for key, value in values.items()})
@@ -256,6 +314,8 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
         raise response
 
     server.handle_index = handle_index
+    if original_config is not None:
+        server.handle_config = handle_config
     server.handle_create_session = handle_create_session
     app = server.build_app()
     app.router.add_get(_PAGE, get_settings)
