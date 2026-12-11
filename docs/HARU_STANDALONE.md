@@ -98,7 +98,9 @@ Run `python3 scripts/run_haru_webui.py --help` or `./Strata/build/strata-haru --
 | `--seed N` | `42` / random | Fix the sampling seed for each conversation. |
 | `--eop-bias N` | N/A / `0` | Adjust the likelihood of Haru starting to speak during a pause. Positive values encourage speech and negative values encourage waiting. Range: `-5` to `5`. |
 | `--webrtc` | N/A / `auto` | `run_haru_webui.py` WebRTC mode: `on` for local/LAN without TURN, `auto` when TURN is configured, `off` to disable |
-| `STRATA_HARU_GPU_LAYERS=N` | auto | Override number of MoE layers placed on the primary GPU |
+| `--max-vram G` / `STRATA_HARU_MAX_VRAM_GIB=G` | auto | Cap total VRAM used on the primary GPU in GiB (useful when sharing a GPU with other workloads) |
+| `--peer-max-vram G` / `STRATA_HARU_PEER_MAX_VRAM_GIB=G` | auto | Cap total VRAM used on the peer GPU in GiB |
+| `--gpu-layers N` / `STRATA_HARU_GPU_LAYERS=N` | auto | Cap total number of MoE layers placed on GPU(s); remaining layers stay in the host RAM arena |
 | `HARU_NO_PROMPT_CACHE=1` | `0` | Disable prompt KV/GDN snapshot caching |
 
 ## CUDA Smoke Test

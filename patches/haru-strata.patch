@@ -5740,10 +5740,10 @@ index 000000000..5048e1319
 +}  // extern "C"
 diff --git a/engine/src/haru/haru_cli.cpp b/engine/src/haru/haru_cli.cpp
 new file mode 100644
-index 000000000..b51ec58c5
+index 000000000..950435b67
 --- /dev/null
 +++ b/engine/src/haru/haru_cli.cpp
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,347 @@
 +// src/haru/haru_cli.cpp - Zero-PyTorch standalone Haru full-duplex offline CLI (`strata-haru`).
 +#include "strata/haru/bpe_tokenizer.hpp"
 +#include "strata/haru/haru_engine.hpp"
@@ -5833,6 +5833,9 @@ index 000000000..b51ec58c5
 +                 "  --no-lm-head-int8         Keep lm_head in FP16 (default)\n"
 +                 "  --host-topk <1..8>        Active experts on host-only layers (default: 8; env STRATA_HOST_TOPK)\n"
 +                 "  --reserve-gib <G>         VRAM kept free on the primary GPU in GiB (default: 0.5)\n"
++                 "  --max-vram <G>            Cap total VRAM used on the primary GPU in GiB (default: auto; env STRATA_HARU_MAX_VRAM_GIB)\n"
++                 "  --peer-max-vram <G>       Cap total VRAM used on the peer GPU in GiB (default: auto; env STRATA_HARU_PEER_MAX_VRAM_GIB)\n"
++                 "  --gpu-layers <N>          Cap total MoE layers placed on GPU(s) (default: auto; env STRATA_HARU_GPU_LAYERS)\n"
 +                 "  --host-mmap <off|on>      Host expert storage: off = RAM arena (default; SSD streaming disabled), on = explicit direct-mmap\n"
 +                 "  --allow-oom               DANGEROUS: bypass host RAM headroom check (may trigger OS OOM-killer or swap; env STRATA_ALLOW_OOM=1)\n"
 +                 "  --stream-prefill <auto|on|off>\n"
@@ -5852,6 +5855,8 @@ index 000000000..b51ec58c5
 +    EngineOptions opts;
 +    std::string system_prompt, user_wav, ref_wav, out_wav;
 +    std::string kv_opt, host_mmap_opt, stream_pf_opt;
++    double max_vram_gib = 0.0, peer_max_vram_gib = 0.0;
++    int gpu_layers_opt = -1;
 +    int max_frames = -1;
 +    bool speak_first = false;
 +    bool allow_oom = false;
@@ -5926,6 +5931,27 @@ index 000000000..b51ec58c5
 +            }
 +            opts.reserve_gib = r;
 +        }
++        else if (a == "--max-vram") {
++            if (!parse_double_arg("--max-vram", need("--max-vram"), max_vram_gib)) return 2;
++            if (max_vram_gib <= 0.0) {
++                std::fprintf(stderr, "--max-vram must be > 0 (got %g)\n", max_vram_gib);
++                return 2;
++            }
++        }
++        else if (a == "--peer-max-vram") {
++            if (!parse_double_arg("--peer-max-vram", need("--peer-max-vram"), peer_max_vram_gib)) return 2;
++            if (peer_max_vram_gib <= 0.0) {
++                std::fprintf(stderr, "--peer-max-vram must be > 0 (got %g)\n", peer_max_vram_gib);
++                return 2;
++            }
++        }
++        else if (a == "--gpu-layers") {
++            if (!parse_int_arg("--gpu-layers", need("--gpu-layers"), gpu_layers_opt)) return 2;
++            if (gpu_layers_opt < 0) {
++                std::fprintf(stderr, "--gpu-layers must be >= 0 (got %d)\n", gpu_layers_opt);
++                return 2;
++            }
++        }
 +        else if (a == "--host-mmap") {
 +            host_mmap_opt = need("--host-mmap");
 +            if (host_mmap_opt != "auto" && host_mmap_opt != "on" && host_mmap_opt != "off") {
@@ -5965,6 +5991,9 @@ index 000000000..b51ec58c5
 +        else ::setenv("STRATA_HOST_MMAP", host_mmap_opt == "on" ? "1" : "0", 1);
 +    }
 +    if (allow_oom) ::setenv("STRATA_ALLOW_OOM", "1", 1);
++    if (max_vram_gib > 0.0) ::setenv("STRATA_HARU_MAX_VRAM_GIB", std::to_string(max_vram_gib).c_str(), 1);
++    if (peer_max_vram_gib > 0.0) ::setenv("STRATA_HARU_PEER_MAX_VRAM_GIB", std::to_string(peer_max_vram_gib).c_str(), 1);
++    if (gpu_layers_opt >= 0) ::setenv("STRATA_HARU_GPU_LAYERS", std::to_string(gpu_layers_opt).c_str(), 1);
 +    if (!stream_pf_opt.empty()) {
 +        if (stream_pf_opt == "auto") ::unsetenv("STRATA_HARU_MAIN_STREAM_PF");
 +        else ::setenv("STRATA_HARU_MAIN_STREAM_PF", stream_pf_opt == "on" ? "1" : "0", 1);

@@ -429,6 +429,12 @@ def _apply_engine_env_flags(args: argparse.Namespace) -> None:
             os.environ["STRATA_HARU_MAIN_STREAM_PF"] = "1" if args.stream_prefill == "on" else "0"
     if getattr(args, "allow_oom", False):
         os.environ["STRATA_ALLOW_OOM"] = "1"
+    if getattr(args, "max_vram", None) is not None:
+        os.environ["STRATA_HARU_MAX_VRAM_GIB"] = f"{args.max_vram:g}"
+    if getattr(args, "peer_max_vram", None) is not None:
+        os.environ["STRATA_HARU_PEER_MAX_VRAM_GIB"] = f"{args.peer_max_vram:g}"
+    if getattr(args, "gpu_layers", None) is not None:
+        os.environ["STRATA_HARU_GPU_LAYERS"] = str(args.gpu_layers)
 
 
 def main() -> None:
@@ -453,7 +459,9 @@ def main() -> None:
         "  STRATA_ALLOW_OOM=1         DANGEROUS: bypass host RAM headroom check (same as --allow-oom)\n"
         "  STRATA_HOST_MMAP=0/1       Host experts in RAM arena (0, default) or explicit direct-mmap (1)\n"
         "  STRATA_HARU_MAIN_STREAM_PF=0/1  Single-GPU streaming prefill (same as --stream-prefill)\n"
-        "  STRATA_HARU_GPU_LAYERS=N   Override number of MoE layers placed on the primary GPU\n"
+        "  STRATA_HARU_GPU_LAYERS=N   Override number of MoE layers placed on GPU(s) (same as --gpu-layers)\n"
+        "  STRATA_HARU_MAX_VRAM_GIB=G Cap primary GPU VRAM in GiB (same as --max-vram)\n"
+        "  STRATA_HARU_PEER_MAX_VRAM_GIB=G Cap peer GPU VRAM in GiB (same as --peer-max-vram)\n"
         "  HARU_NO_PROMPT_CACHE=1     Disable prompt KV/GDN snapshot caching"
     )
     p = argparse.ArgumentParser(
@@ -490,6 +498,12 @@ def main() -> None:
                      help="Active experts per token on host-only layers, 1..8 (default: 0 = full top-8; e.g. 6 speeds up CPU offload)")
     eng.add_argument("--reserve-gib", type=float, default=0.5,
                      help="VRAM kept free on the primary GPU for runtime workspaces in GiB (default: 0.5)")
+    eng.add_argument("--max-vram", type=float, default=None,
+                     help="Optional VRAM cap for the primary GPU in GiB (default: auto / full free VRAM; sets STRATA_HARU_MAX_VRAM_GIB)")
+    eng.add_argument("--peer-max-vram", type=float, default=None,
+                     help="Optional VRAM cap for the peer GPU in GiB (default: auto / full free VRAM; sets STRATA_HARU_PEER_MAX_VRAM_GIB)")
+    eng.add_argument("--gpu-layers", type=int, default=None,
+                     help="Optional maximum number of MoE layers placed on GPU(s); remaining layers run on CPU RAM (default: auto; sets STRATA_HARU_GPU_LAYERS)")
     eng.add_argument("--host-mmap", choices=["off", "on", "auto"], default=None,
                      help="Host expert storage: off = RAM arena (default; SSD streaming is disabled), on = explicit direct-mmap")
     eng.add_argument("--allow-oom", action="store_true",
@@ -541,6 +555,12 @@ def main() -> None:
         p.error("--context must be >= 64")
     if args.threads < 0:
         p.error("--threads must be >= 0")
+    if args.max_vram is not None and not (args.max_vram > 0.0 and args.max_vram < float("inf")):
+        p.error("--max-vram must be a positive finite number")
+    if args.peer_max_vram is not None and not (args.peer_max_vram > 0.0 and args.peer_max_vram < float("inf")):
+        p.error("--peer-max-vram must be a positive finite number")
+    if args.gpu_layers is not None and args.gpu_layers < 0:
+        p.error("--gpu-layers must be >= 0")
 
     _apply_engine_env_flags(args)
 
