@@ -115,6 +115,8 @@ CPU thread count is auto-selected by default (physical cores − 1; e.g. pass `-
 
 Open `http://localhost:8998/`, grant microphone access, and upload or record a reference voice. Use **⚙ Advanced settings** (**⚙ 詳細設定**, top-right) to change sampling, speech onset bias, and network buffering profile for new conversations. [WebUI and optional WebRTC setup](docs/HARU_STANDALONE.md#official-haru-react-webui-zero-pytorch)
 
+- **Reference voice**: No reference audio is bundled in this repository; upload or record a **3–180 s** clip of clean single-speaker speech (automatically trimmed and resampled to 24 kHz mono). Changing the character card while keeping the same voice reuses the cached voice latents (0 ms re-encode).
+
 For offline WAV benchmarking without Python, run `./Strata/build/strata-haru --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 --device 0 --peer -1 --lm-head-int8 --out-wav out.wav` (`./Strata/build/strata-haru --help` lists all options).
 
 ## Responsible Use & Licensing

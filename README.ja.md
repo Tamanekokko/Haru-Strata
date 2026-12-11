@@ -115,6 +115,8 @@ CPU スレッド数は既定で自動選択されます（物理コア数 − 1�
 
 ブラウザで `http://localhost:8998/` を開き、マイクを許可して参照音声をアップロードまたは録音してください。右上の **⚙ 詳細設定**（**⚙ Advanced settings**）から、次回会話以降のサンプリング設定・話し始めやすさ（`eop_bias`）・接続プロファイルを変更できます。WebRTC を有効にする手順は [WebUI / WebRTC ガイド](docs/HARU_STANDALONE.md#official-haru-react-webui-zero-pytorch) を参照してください。
 
+- **参照音声について**: 本リポジトリには参照音声ファイルは同梱していません。ノイズや BGM の少ない **3〜180 秒** の単一話者音声をアップロードまたは録音してください（24 kHz モノラルへ自動変換・無音トリムされます）。同じ声のままキャラ設定だけ変えた場合はキャッシュを再利用するため再エンコード時間 0 ms です。
+
 Python を使わずにオフライン WAV ベンチマークを実行する場合は、`./Strata/build/strata-haru --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 --device 0 --peer -1 --lm-head-int8 --out-wav out.wav` を実行します（全オプションは `./Strata/build/strata-haru --help`）。
 
 ## 利用上の注意・ライセンス
