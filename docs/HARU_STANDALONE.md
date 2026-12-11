@@ -1,6 +1,8 @@
 # Haru-122B Standalone C++20/CUDA Guide
 
-`Haru-Strata` patches upstream [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) to run `higurashi-ai/Haru-122B-A10B-Preview-GGUF` in pure C++20/CUDA without PyTorch.
+English | [日本語](HARU_STANDALONE.ja.md) · [Back to README](../README.md) · [CLI Options Reference](CLI_OPTIONS.md) · [Tested Configs](TESTED_CONFIGS.md)
+
+`Haru-Strata` patches upstream [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) to run `higurashi-ai/Haru-122B-A10B-Preview-GGUF` in pure C++20/CUDA without PyTorch (**Linux + NVIDIA CUDA only**).
 
 ## Manual Build Instructions
 

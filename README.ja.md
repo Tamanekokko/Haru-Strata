@@ -6,13 +6,20 @@
 
 [English](README.md) | 日本語
 
-> **動作環境**: **Linux + NVIDIA CUDA GPU 専用**（V100 `sm_70` 〜 Blackwell `sm_120`、1GPU・2GPU 対応、`NVFP4` 公式サポート）。Windows・macOS・AMD GPU は非対応です。
-
-**詳細ドキュメント**: [詳細フラグ・オプション解説（`docs/CLI_OPTIONS.ja.md`）](docs/CLI_OPTIONS.ja.md) · [実機検証済み構成・ベンチマーク一覧（`docs/TESTED_CONFIGS.md`）](docs/TESTED_CONFIGS.md) · [手動ビルドガイド（英語）](docs/HARU_STANDALONE.md)
-
 上流 [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) に対するクリーンな **Haru 専用パッチセット** です。[`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) (`Haru-122B-A10B-Preview-GGUF`) のリアルタイム全二重音声対話を **PyTorch 不要の C++20/CUDA** で実行できます。
 
-> **非公式コミュニティパッチ**: `Haru-Strata` は独立したプロジェクトであり、`Niko1221`、`higurashi-ai`、Alibaba Cloud、Microsoft、Kyutai とは無関係です。詳細は [`LICENSE`](LICENSE) および [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) を参照してください。
+> [!NOTE]
+> - **動作環境**: **Linux + NVIDIA CUDA GPU 専用**（V100 `sm_70` 〜 Blackwell `sm_120`、1GPU・2GPU 対応、`NVFP4` 公式サポート）。Windows・macOS・AMD GPU は非対応です。
+> - **非公式コミュニティパッチ**: 独立プロジェクトであり、`Niko1221`、`higurashi-ai`、Alibaba Cloud、Microsoft、Kyutai とは無関係です。詳細は [`LICENSE`](LICENSE)・[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) を参照してください。
+
+**ドキュメント**
+- [詳細フラグ・オプション解説](docs/CLI_OPTIONS.ja.md) — WebUI / CLI / ビルド全フラグと構成別レシピ
+- [実機検証済み構成・ベンチマーク](docs/TESTED_CONFIGS.ja.md) — 1GPU / 2GPU 全 6 構成の実測データ（12 GB〜32 GB）
+- [手動ビルド・WebRTC ガイド](docs/HARU_STANDALONE.ja.md) — 手動 CMake ビルドと WebRTC 設定
+
+<p align="center">
+  <img src="docs/images/webui-home.png" alt="PyTorch 不要で動作する公式 Haru React WebUI（右上に詳細設定パネルを搭載）" width="860">
+</p>
 
 ## 特徴（公式・コミュニティ実装との比較）
 
@@ -60,7 +67,7 @@ cd Haru-Strata
 - **Turing〜Hopper (`sm_75`..`sm_90`)**: CUDA 12.1+ または CUDA 13.0+。
 - **Blackwell (`sm_120`, RTX 5090 / RTX PRO 6000)**: **CUDA 13.0+**（Blackwell 向け `strata_pf_fp4` FP4 カーネルを有効化し、CUDA 12.8 の長プロンプト不安定性を避けるため強く推奨）。
 
-ビルドオプションの詳細は `./scripts/apply_and_build.sh --help`、手動ビルド手順は [ビルドガイド（英語）](docs/HARU_STANDALONE.md) を参照してください。
+ビルドオプションの詳細は `./scripts/apply_and_build.sh --help`、手動ビルド手順は [手動ビルドガイド](docs/HARU_STANDALONE.ja.md) を参照してください。
 
 出力物:
 - `./Strata/build/strata-haru` — 単体動作する C++20/CUDA オフライン CLI・ベンチマークツール
@@ -124,9 +131,10 @@ Python を使わずにオフライン WAV ベンチマークを実行する場�
 
 ## ドキュメント・参考資料
 
-- **[詳細フラグ・環境変数リファレンス（`docs/CLI_OPTIONS.ja.md`）](docs/CLI_OPTIONS.ja.md)** — WebUI / CLI / ビルドスクリプトの全フラグ（`--kv`、`--dense-q8`、`--max-vram`、`--peer-max-vram`、`--gpu-layers`、`--allow-oom`、`--network-profile` 等）の詳細解説と、12GB×2・Tailscale 向けなどの構成別レシピ。
-- **[実機検証済み構成・ベンチマーク一覧（`docs/TESTED_CONFIGS.md`）](docs/TESTED_CONFIGS.md)** — PCIe Gen3 x8/x8（PHB）環境での 1GPU（32GB / 24GB）・2GPU（32+32GB / 24+24GB / 24+16GB / 12+12GB）全 6 構成の実測データと会話ログ結果。
-- **[手動ビルド・WebRTC ガイド（英語・`docs/HARU_STANDALONE.md`）](docs/HARU_STANDALONE.md)** — 手動 CMake 手順、WebRTC 追加設定、CUDA スモークテスト。
+- **[詳細フラグ・環境変数リファレンス](docs/CLI_OPTIONS.ja.md)** — WebUI / CLI / ビルドスクリプトの全フラグ（`--kv`、`--dense-q8`、`--max-vram`、`--peer-max-vram`、`--gpu-layers`、`--allow-oom`、`--network-profile` 等）の詳細解説と、12GB×2・Tailscale 向けなどの構成別レシピ。
+- **[実機検証済み構成・ベンチマーク一覧](docs/TESTED_CONFIGS.ja.md)** — PCIe Gen3 x8/x8（PHB）環境での 1GPU（32GB / 24GB）・2GPU（32+32GB / 24+24GB / 24+16GB / 12+12GB）全 6 構成の実測データと会話ログ結果。
+- **[手動ビルド・WebRTC ガイド](docs/HARU_STANDALONE.ja.md)** — 手動 CMake 手順、WebRTC 追加設定、CUDA スモークテスト。
+- **[リポジトリ運用・ドキュメント同期ルール（英語）](AGENTS.md)** — EN↔JA 同期・CI チェック・パッチ保守の厳格なルール。
 
 ## 利用上の注意・ライセンス
 

@@ -38,6 +38,39 @@ jobs:
             echo "ERROR: Private hostname or local home path found in tracked files!" >&2
             exit 1
           fi
+          # Enforce EN <-> JA doc parity and verify every local Markdown link / image exists
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          pairs = [
+              ("README.md", "README.ja.md"),
+              ("docs/CLI_OPTIONS.md", "docs/CLI_OPTIONS.ja.md"),
+              ("docs/TESTED_CONFIGS.md", "docs/TESTED_CONFIGS.ja.md"),
+              ("docs/HARU_STANDALONE.md", "docs/HARU_STANDALONE.ja.md"),
+          ]
+          for en, ja in pairs:
+              assert Path(en).is_file(), f"Missing English doc: {en}"
+              assert Path(ja).is_file(), f"Missing Japanese companion doc: {ja}"
+              en_text = Path(en).read_text(encoding="utf-8")
+              ja_text = Path(ja).read_text(encoding="utf-8")
+              assert Path(ja).name in en_text, f"{en} must link to {Path(ja).name}"
+              assert Path(en).name in ja_text, f"{ja} must link to {Path(en).name}"
+
+          link_re = re.compile(r'\[[^\]]*\]\(([^)]+)\)|src="([^"]+)"')
+          for md in list(Path(".").glob("*.md")) + list(Path("docs").glob("*.md")):
+              text = md.read_text(encoding="utf-8")
+              for m in link_re.finditer(text):
+                  target = (m.group(1) or m.group(2)).strip()
+                  if not target or target.startswith(("http://", "https://", "#", "mailto:")):
+                      continue
+                  path_part = target.split("#", 1)[0]
+                  if not path_part:
+                      continue
+                  resolved = (md.parent / path_part).resolve()
+                  assert resolved.exists(), f"Broken local link in {md}: {target}"
+          print("DOC_PARITY_AND_LINKS_OK")
+          PY
 
       - name: Verify clean patch apply on upstream Strata
         run: |
@@ -212,11 +245,15 @@ jobs:
                   defaults = {"temperature": 0.7, "top_k": 25, "top_p": 1.0, "seed": None, "eop_bias": 0.0}
                   app = ui.build_app_with_sampling(srv, defaults, {}, "ja", DummySettings)
                   async with TestClient(TestServer(app)) as client:
-                      # Light color scheme
+                      # Light color scheme & EN/JA language query support
                       r = await client.get("/sampling-settings")
                       assert r.status == 200
                       body = await r.text()
                       assert "color-scheme: light;" in body
+                      r_en = await client.get("/sampling-settings?lang=en")
+                      assert r_en.status == 200 and "Advanced settings" in await r_en.text()
+                      r_ja = await client.get("/sampling-settings?lang=ja")
+                      assert r_ja.status == 200 and "詳細設定" in await r_ja.text()
 
                       # Cross-site Origin rejected with 403
                       r = await client.post(

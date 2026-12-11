@@ -6,13 +6,20 @@
 
 English | [日本語](README.ja.md)
 
-> **Requirements**: **Linux + NVIDIA CUDA GPU only** (V100 `sm_70` through Blackwell `sm_120`, 1GPU & 2GPU, `NVFP4` officially supported). Windows, macOS, and AMD GPUs are not supported.
+A clean **Haru-only patch set** on top of [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) enabling **zero-PyTorch C++20/CUDA** real-time full-duplex speech inference for [`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) (`Haru-122B-A10B-Preview-GGUF`).
 
-**Quick Links**: [Detailed CLI Flags & Options (`docs/CLI_OPTIONS.md`)](docs/CLI_OPTIONS.md) · [Verified Hardware & Benchmarks (`docs/TESTED_CONFIGS.md`)](docs/TESTED_CONFIGS.md) · [Manual Build Guide (`docs/HARU_STANDALONE.md`)](docs/HARU_STANDALONE.md)
+> [!NOTE]
+> - **Platform**: **Linux + NVIDIA CUDA GPU only** (V100 `sm_70` – Blackwell `sm_120`, 1GPU & 2GPU, `NVFP4` officially supported). Windows, macOS, and AMD GPUs are not supported.
+> - **Unofficial Community Patch**: Independent project not affiliated with `Niko1221`, `higurashi-ai`, Alibaba Cloud, Microsoft, or Kyutai. See [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-A clean, **Haru-only patch set** on top of upstream [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) enabling **zero-PyTorch C++20/CUDA** real-time full-duplex speech inference for [`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) (`Haru-122B-A10B-Preview-GGUF`).
+**Documentation**
+- [CLI Flags & Options](docs/CLI_OPTIONS.md) — Full WebUI, CLI, and build flag reference + recipes
+- [Verified Hardware & Benchmarks](docs/TESTED_CONFIGS.md) — 6 live-tested 1GPU / 2GPU configs (12 GB to 32 GB)
+- [Manual Build & WebRTC Guide](docs/HARU_STANDALONE.md) — Manual CMake build and optional WebRTC setup
 
-> **Unofficial Community Patch**: `Haru-Strata` is an independent project not affiliated with `Niko1221`, `higurashi-ai`, Alibaba Cloud, Microsoft, or Kyutai. See [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+<p align="center">
+  <img src="docs/images/webui-home.png" alt="Haru-Strata running the official Haru React WebUI with zero PyTorch and the top-right Advanced settings panel" width="860">
+</p>
 
 ## Why Haru-Strata? (Comparison with Official & Community Engines)
 
@@ -124,9 +131,10 @@ For offline WAV benchmarking without Python, run `./Strata/build/strata-haru --m
 
 ## Documentation & Reference
 
-- **[Detailed CLI Flags & Environment Options (`docs/CLI_OPTIONS.md`)](docs/CLI_OPTIONS.md)** — Full explanation of every WebUI, CLI, and build flag (`--kv`, `--dense-q8`, `--max-vram`, `--peer-max-vram`, `--gpu-layers`, `--allow-oom`, `--network-profile`, etc.) and configuration recipes (including 2× 12 GB GPUs and Tailscale).
-- **[Verified Hardware Configurations & Live-Call Benchmarks (`docs/TESTED_CONFIGS.md`)](docs/TESTED_CONFIGS.md)** — Real-hardware measurements across 6 verified 1GPU / 2GPU setups (PCIe Gen3 x8/x8, 32 GB, 24 GB, 24+16 GB, and 12+12 GB).
-- **[Manual Build & WebRTC Guide (`docs/HARU_STANDALONE.md`)](docs/HARU_STANDALONE.md)** — Manual CMake commands, optional WebRTC setup, and CUDA smoke tests.
+- **[CLI Flags & Environment Options](docs/CLI_OPTIONS.md)** — Full explanation of every WebUI, CLI, and build flag (`--kv`, `--dense-q8`, `--max-vram`, `--peer-max-vram`, `--gpu-layers`, `--allow-oom`, `--network-profile`, etc.) and configuration recipes (including 2× 12 GB GPUs and Tailscale).
+- **[Verified Hardware & Live-Call Benchmarks](docs/TESTED_CONFIGS.md)** — Real-hardware measurements across 6 verified 1GPU / 2GPU setups (PCIe Gen3 x8/x8, 32 GB, 24 GB, 24+16 GB, and 12+12 GB).
+- **[Manual Build & WebRTC Guide](docs/HARU_STANDALONE.md)** — Manual CMake commands, optional WebRTC setup, and CUDA smoke tests.
+- **[Repository Maintenance Rules](AGENTS.md)** — Strict EN↔JA documentation sync and CI hygiene rules.
 
 ## Responsible Use & Licensing
 

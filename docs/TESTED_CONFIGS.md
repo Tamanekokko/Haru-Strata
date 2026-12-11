@@ -1,6 +1,6 @@
 # Verified Hardware Configurations & Live-Call Benchmarks
 
-[Back to README](../README.md) | [日本語 README](../README.ja.md) | [CLI Options Reference](CLI_OPTIONS.md)
+English | [日本語](TESTED_CONFIGS.ja.md) · [Back to README](../README.md) · [CLI Options Reference](CLI_OPTIONS.md)
 
 All 6 configurations below were verified end-to-end on real hardware with **live interactive WebSocket voice conversations** (over Tailscale HTTPS with `--network-profile internet --webrtc off`) using `Haru-122B-A10B-Preview-GGUF` (`NVFP4`, `--context 32768`, `--lm-head-int8`).
 

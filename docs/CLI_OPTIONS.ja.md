@@ -1,6 +1,6 @@
 # Haru-Strata 詳細コマンドラインオプション・環境変数リファレンス
 
-[English](CLI_OPTIONS.md) | 日本語 | [README に戻る](../README.ja.md) | [実機検証済み構成一覧](TESTED_CONFIGS.md)
+[English](CLI_OPTIONS.md) | 日本語 · [README に戻る](../README.ja.md) · [実機検証済み構成一覧](TESTED_CONFIGS.ja.md)
 
 `scripts/run_haru_webui.py`（公式 React WebUI）、`strata-haru`（オフライン CLI）、`scripts/apply_and_build.sh`（ビルドスクリプト）、および WebUI 画面内の詳細設定に関する完全リファレンスです。
 

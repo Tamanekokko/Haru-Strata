@@ -102,6 +102,7 @@ def apply_request_sampling(settings):
 
 
 def _sampling_page(values, japanese, saved=False, reset=False, error=None, startup_network_profile="internet"):
+    lang_code = "ja" if japanese else "en"
     title = "詳細設定" if japanese else "Advanced settings"
     description = ("このブラウザで次に始める会話に適用されます（接続プロファイル・録画設定はページ再読み込み後に反映）。" if japanese
                    else "Applies to the next conversation in this browser (reload the page after changing Network profile or Recording).")
@@ -199,7 +200,8 @@ small {{ margin-bottom: 10px; }}
 <main>
 <p>{description}</p>
 {status}
-<form method="post" action="{_PAGE}">
+<form method="post" action="{_PAGE}?lang={lang_code}">
+<input type="hidden" name="lang" value="{lang_code}">
 {''.join(fields)}
 <div class="actions">
 <button class="primary" type="submit">{save}</button>
@@ -241,15 +243,26 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
         f'<button type="button" id="haru-advanced-tab" aria-haspopup="dialog" aria-controls="haru-advanced">{btn_label}</button>'
         '<dialog id="haru-advanced" aria-labelledby="haru-advanced-title">'
         f'<header><strong id="haru-advanced-title">{label}</strong>'
-        f'<form method="dialog"><button autofocus>{close}</button></form></header>'
+        f'<form method="dialog"><button id="haru-advanced-close" autofocus>{close}</button></form></header>'
         f'<iframe title="{label}" data-src="{_PAGE}"></iframe></dialog>'
         '<script>(()=>{const tab=document.getElementById("haru-advanced-tab");'
         'const panel=document.getElementById("haru-advanced");'
+        'const titleEl=document.getElementById("haru-advanced-title");'
+        'const closeBtn=document.getElementById("haru-advanced-close");'
         'const frame=panel.querySelector("iframe");'
+        f'const defJa={"true" if japanese else "false"};'
+        'const detectJa=()=>{for(const s of document.querySelectorAll("#root select")){'
+        'if(s.querySelector("option[value=\\"ja\\"]")&&s.querySelector("option[value=\\"en\\"]"))return s.value==="ja";}'
+        'return defJa;};'
+        'const syncLang=()=>{const ja=detectJa();const l=ja?"詳細設定":"Advanced settings";'
+        'tab.textContent="⚙ "+l;titleEl.textContent=l;closeBtn.textContent=ja?"閉じる":"Close";'
+        'frame.title=l;frame.dataset.lang=ja?"ja":"en";};'
         'const sync=()=>{const inConv=!!document.querySelector("#root canvas[width=\\"1080\\"]");'
-        'tab.hidden=inConv;if(inConv&&panel.open)panel.close();};'
-        'new MutationObserver(sync).observe(document.body,{childList:true,subtree:true});sync();'
-        'tab.addEventListener("click",()=>{frame.src=frame.dataset.src;panel.showModal();});'
+        'tab.hidden=inConv;if(inConv&&panel.open)panel.close();syncLang();};'
+        'new MutationObserver(sync).observe(document.body,{childList:true,subtree:true});'
+        'document.body.addEventListener("change",syncLang,true);sync();'
+        'tab.addEventListener("click",()=>{syncLang();'
+        'frame.src=frame.dataset.src+"?lang="+(frame.dataset.lang||"en");panel.showModal();});'
         'frame.addEventListener("load",()=>frame.contentDocument?.addEventListener("keydown",event=>{'
         'if(event.key==="Escape"&&panel.open){event.preventDefault();panel.close();}}));'
         '})();</script>'
@@ -362,10 +375,19 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
                 server.sessions[session_id] = apply(settings)
         return response
 
+    def _req_is_japanese(request, form=None) -> bool:
+        raw_lang = (form.get("lang") if form else None) or request.query.get("lang")
+        if raw_lang == "ja":
+            return True
+        if raw_lang == "en":
+            return False
+        return japanese
+
     async def get_settings(request):
+        req_ja = _req_is_japanese(request)
         return _sampling_page(
             {**defaults, **_browser_prefs(request)},
-            japanese,
+            req_ja,
             saved=request.query.get("saved") == "1",
             reset=request.query.get("reset") == "1",
             startup_network_profile=startup_network_profile,
@@ -389,15 +411,17 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
         except UnicodeDecodeError:
             raise web.HTTPBadRequest(text="invalid UTF-8 form body") from None
         form = {key: vals[-1] for key, vals in parsed_qs.items()}
+        req_ja = _req_is_japanese(request, form)
+        lang_suffix = f"&lang={'ja' if req_ja else 'en'}" if (form.get("lang") or request.query.get("lang")) else ""
         if form.get("reset") == "1":
-            response = web.HTTPSeeOther(location=f"{_PAGE}?reset=1")
+            response = web.HTTPSeeOther(location=f"{_PAGE}?reset=1{lang_suffix}")
             response.del_cookie(_COOKIE, path="/")
         else:
             try:
-                values = _parse_sampling(form, japanese)
+                values = _parse_sampling(form, req_ja)
             except ValueError as exc:
-                return _sampling_page(form, japanese, error=str(exc), startup_network_profile=startup_network_profile)
-            response = web.HTTPSeeOther(location=f"{_PAGE}?saved=1")
+                return _sampling_page(form, req_ja, error=str(exc), startup_network_profile=startup_network_profile)
+            response = web.HTTPSeeOther(location=f"{_PAGE}?saved=1{lang_suffix}")
             # Store decimal strings so 64-bit seeds round-trip without JavaScript precision loss.
             cookie = json.dumps({key: "" if value is None else str(value) for key, value in values.items()})
             response.set_cookie(_COOKIE, cookie, path="/", max_age=30 * 86400, httponly=True,
