@@ -1,0 +1,106 @@
+# Haru-Strata
+
+[![CI](https://github.com/kuraneko1/Haru-Strata/actions/workflows/ci.yml/badge.svg)](https://github.com/kuraneko1/Haru-Strata/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+[English](README.md) | 日本語
+
+上流 [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) に対するクリーンな **Haru 専用パッチセット** です。[`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) (`Haru-122B-A10B-Preview-GGUF`) のリアルタイム全二重音声対話を **PyTorch 不要の C++20/CUDA** で実行できます。
+
+> **非公式コミュニティパッチ**: `Haru-Strata` は独立したプロジェクトであり、`Niko1221`、`higurashi-ai`、Alibaba Cloud、Microsoft、Kyutai とは無関係です。詳細は [`LICENSE`](LICENSE) および [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) を参照してください。
+
+## 特徴（公式・コミュニティ実装との比較）
+
+| 機能 | `vLLM-Omni` (`haru_vllm`) | `haru_llama`（公式） | `speech.cpp` | **`Haru-Strata`（本リポジトリ）** |
+| :--- | :--- | :--- | :--- | :--- |
+| **Zero PyTorch / ランタイム** | 非対応 | 非対応（音声・LM head は PyTorch） | 対応（ggml C++） | **Zero PyTorch（CLI/C ABI: 純 C++20/CUDA、WebUI: Python）** |
+| **ネイティブ NVIDIA CUDA カーネル + CUDA Graph** | 対応 | LM のみ（`llama.cpp`） | 非対応（Vulkan / Metal / CPU） | **対応（CUDA 専用、`sm_70`..`sm_120`）** |
+| **公式 GGUF の直接読み込み（再変換不要）** | 非対応（HF safetensors） | 対応 | 非対応（80 GB 独自 GGUF） | **対応（`NVFP4` 公式サポート）** |
+| **単一 GPU ハイブリッド・ストリーミング Prefill** | 対象外（全層 GPU 前提） | 非対応（ホスト層は CPU prefill） | Vulkan ハイブリッド | **対応（ダブルバッファ H2D + GPU MoE）** |
+| **非 P2P デュアル GPU レイヤ分割** | TP は NVLink/P2P 必須 | 非対応（単一 GPU） | 非対応 | **対応（ホスト経由 `cudaMemcpyPeerAsync`）** |
+| **公式 React WebUI + WebRTC（Zero PyTorch）** | 対応 | 対応（PyTorch あり） | 内蔵 UI | **対応（Zero-PyTorch + `aiortc` WebRTC）** |
+| **Haru-122B NVFP4 最小メモリ目安** | 96 GB Blackwell GPU | 約 20 GB VRAM + 64 GB RAM | 合計 80 GB（VRAM+RAM） | **約 16–32 GB VRAM + 64 GB RAM（V100–RTX 5090）** |
+
+### 主なエンジン最適化
+- **単一 GPU ストリーミング Prefill（`--stream-prefill` / `STRATA_HARU_MAIN_STREAM_PF`）**: ホスト常駐の MoE 層を 16 エキスパート単位のダブルバッファ VRAM ステージング領域（約 170 MiB）へ転送しつつ、GPU の `native_expert_grouped` 実行とオーバーラップさせます。ホスト側エキスパートが RAM アリーナ上にあるとき、`T >= 256` のプロンプトで自動有効化されます（空き RAM の余裕が 12 GiB 未満の環境、例: 64 GB RAM + 24 GB GPU では direct-mmap が自動選択されます）。`on` / `=1` で `T >= 32` から強制有効、`off` / `=0` で無効化できます。
+- **声の Latent キャッシュ + プロンプトスナップショットキャッシュ**: キャラクターカード変更時も `VibeVoiceCodec` の参照音声エンコード結果をキャッシュして再利用（0 ms）し、KV + Gated DeltaNet 状態全体のスナップショットにより再開始を高速化します。
+- **オプションの INT8 KV キャッシュ**: `--kv int8`（または `STRATA_HARU_KV_Q8=1`）で Attention KV キャッシュの VRAM 使用量を約半分に削減できます。既定は FP16（`--kv fp16`）です。
+- **省 VRAM な非 LM モジュール（約 2.06 GiB VRAM）**: ネイティブ CUDA 実装の `VibeVoiceCodec`、`MeanFlowHead`、`AudioProjector`、およびストリーム制御トークン行を FP32 のまま高精度保持する行単位 INT8 `lm_head` により、GPU 常駐 MoE 層のための VRAM を最大限に確保します。
+- **低遅延 WebRTC + 公式 React WebUI**: 公式 `haru.webrtc`（`aiortc` 20 ms Opus + ジッタバッファ + PLC）および `local` ネットワークプロファイル（再生開始 133.3 ms / キャッチアップ 60 ms）を **`torch` の import ゼロ** でサポートします。
+
+## クイックスタート
+
+### 1. 上流 Strata にパッチを当ててビルド
+
+```bash
+git clone https://github.com/kuraneko1/Haru-Strata.git
+cd Haru-Strata
+./scripts/apply_and_build.sh
+```
+
+**CUDA 要件（CUDA 専用、1GPU & 2GPU 対応）:**
+- **V100 (`sm_70`)**: CUDA 12.1–12.9（**12.9 推奨**。CUDA 13 では Volta サポートが削除されています）。`CUDACXX=/usr/local/cuda-12.9/bin/nvcc ./scripts/apply_and_build.sh` でビルドしてください。
+- **Turing〜Hopper (`sm_75`..`sm_90`)**: CUDA 12.1+ または CUDA 13.0+。
+- **Blackwell (`sm_120`, RTX 5090 / RTX PRO 6000)**: **CUDA 13.0+**（Blackwell 向け `strata_pf_fp4` FP4 カーネルを有効化し、CUDA 12.8 の長プロンプト不安定性を避けるため強く推奨）。
+
+ビルドオプションの詳細は `./scripts/apply_and_build.sh --help`、手動ビルド手順は [ビルドガイド（英語）](docs/HARU_STANDALONE.md) を参照してください。
+
+出力物:
+- `./Strata/build/strata-haru` — 単体動作する C++20/CUDA オフライン CLI・ベンチマークツール
+- `./Strata/build/libstrata_haru_standalone.so` — 公式 Haru React WebUI 向け C ABI 共有ライブラリ
+
+### 2. `Haru-122B-A10B-Preview-GGUF` の選択ダウンロード
+
+本リリースでの公式サポート対象は **`NVFP4` のみ** です（他の量子化形式は将来のリリースで追加される可能性があります）。約 246 GiB の全量 `git clone` は避け、`NVFP4` 関連ファイルのみ取得してください。
+
+```bash
+# 公式サポート NVFP4（約 74 GiB）
+hf download higurashi-ai/Haru-122B-A10B-Preview-GGUF \
+  --include "*.json" "*.safetensors" "NVFP4/*" \
+  --local-dir ./Haru-122B-A10B-Preview-GGUF
+```
+
+### 3. 公式 `higurashi-ai/Haru` React WebUI（Zero PyTorch）
+
+```bash
+git clone --branch haru-speech-v0.2.0 https://github.com/higurashi-ai/Haru.git ./Haru
+pip install "aiohttp>=3.10,<4" numpy "sphn>=0.2,<0.3" soundfile scipy
+
+# 単一 24–32 GB GPU（V100 32GB / RTX 4090 / RTX 5090）+ 64 GB 以上 RAM
+python3 scripts/run_haru_webui.py \
+  --model-dir ./Haru-122B-A10B-Preview-GGUF \
+  --haru-pkg ./Haru/haru \
+  --lib ./Strata/build/libstrata_haru_standalone.so \
+  --quant NVFP4 --device 0 --peer -1 \
+  --lm-head-int8 --network-profile local --webrtc off \
+  --host 127.0.0.1 --port 8998
+
+# デュアル GPU（2x RTX 3090 / 4090 / 5090 / V100 — PCIe P2P の有無を問わず動作）
+python3 scripts/run_haru_webui.py \
+  --model-dir ./Haru-122B-A10B-Preview-GGUF \
+  --haru-pkg ./Haru/haru \
+  --lib ./Strata/build/libstrata_haru_standalone.so \
+  --quant NVFP4 --device 0 --peer 1 \
+  --lm-head-int8 --network-profile local --webrtc off \
+  --host 127.0.0.1 --port 8998
+
+# 大容量 VRAM 単一 GPU（RTX PRO 6000 96GB / H100 / H200 — 全 48 層を単一 CUDA Graph で実行）
+python3 scripts/run_haru_webui.py \
+  --model-dir ./Haru-122B-A10B-Preview-GGUF \
+  --haru-pkg ./Haru/haru \
+  --lib ./Strata/build/libstrata_haru_standalone.so \
+  --quant NVFP4 --device 0 --peer -1 \
+  --lm-head-int8 --network-profile local --webrtc off \
+  --host 127.0.0.1 --port 8998
+```
+
+CPU スレッド数は既定で自動選択されます（物理コア数 − 1。4 コア CPU などでは `--threads 3` の明示指定も有効です）。`--kv int8` を付けると KV キャッシュ VRAM を約半分に抑えられます。全オプションと既定値は `python3 scripts/run_haru_webui.py --help` で確認できます。
+
+ブラウザで `http://localhost:8998/` を開き、マイクを許可して参照音声をアップロードまたは録音してください。右下の **詳細設定**（**Advanced settings**）から、次回会話以降のサンプリング設定や話し始めやすさ（`eop_bias`）を変更できます。WebRTC を有効にする手順は [WebUI / WebRTC ガイド](docs/HARU_STANDALONE.md#official-haru-react-webui-zero-pytorch) を参照してください。
+
+Python を使わずにオフライン WAV ベンチマークを実行する場合は、`./Strata/build/strata-haru --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 --device 0 --peer -1 --lm-head-int8 --out-wav out.wav` を実行します（全オプションは `./Strata/build/strata-haru --help`）。
+
+## 利用上の注意・ライセンス
+
+- **音声クローンについて**: `--ref-wav` や WebUI の参照音声アップロードでは、ご自身の声、または明確な許諾を得た音声のみを使用してください。
+- **ライセンス**: 本リポジトリは **MIT License**（[`LICENSE`](LICENSE)）で提供されます。上流 Strata（MIT）、Haru / Qwen3.5（Apache-2.0）、VibeVoice（MIT）、およびフロントエンド資産（MIT / BSD-3-Clause）はそれぞれのライセンスに従います。詳細は [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) を参照してください。
