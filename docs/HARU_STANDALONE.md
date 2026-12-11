@@ -4,9 +4,12 @@
 
 ## Manual Build Instructions
 
-If you prefer applying the patch manually instead of running `./scripts/apply_and_build.sh`:
+If you prefer applying the patch manually instead of running `./scripts/apply_and_build.sh` (see `./scripts/apply_and_build.sh --help`):
 
-Use a CUDA toolkit newer than 12.0 that supports your GPU. For V100 (`sm_70`), use CUDA 12.9 and set `CUDACXX=/usr/local/cuda-12.9/bin/nvcc` before configuring CMake or running the build script. CUDA 13 removed Volta compilation support. [NVIDIA CUDA 13 release notes](https://docs.nvidia.com/cuda/archive/13.0.2/cuda-toolkit-release-notes/index.html)
+**CUDA toolkit requirements (CUDA only):**
+- **V100 (`sm_70`)**: CUDA 12.1–12.9 (**12.9 recommended**). Set `CUDACXX=/usr/local/cuda-12.9/bin/nvcc` before configuring CMake or running the build script. CUDA 13 removed Volta compilation support ([NVIDIA CUDA 13 release notes](https://docs.nvidia.com/cuda/archive/13.0.2/cuda-toolkit-release-notes/index.html)).
+- **Turing–Hopper (`sm_75`, `sm_80`, `sm_86`, `sm_89`, `sm_90`)**: CUDA 12.1+ or CUDA 13.0+ (CUDA 12.0 is not supported because upstream `iq_kernels.cu` fails to compile).
+- **Blackwell (`sm_120`, RTX 5090 / RTX PRO 6000)**: **CUDA 13.0+** is strongly recommended to enable Blackwell FP4 kernels (`strata_pf_fp4`) and avoid CUDA 12.8 long-prompt instability.
 
 ```bash
 git clone --no-checkout https://github.com/Niko1221/Strata.git Strata
@@ -32,7 +35,7 @@ Output binaries:
 
 ## Downloading Model Weights
 
-Use selective download so you do not pull all ~246 GiB of quantization variants:
+This release officially supports **`NVFP4`** only (additional quantizations may be added in future releases). Use selective download so you do not pull all ~246 GiB of quantization variants:
 
 ```bash
 hf download higurashi-ai/Haru-122B-A10B-Preview-GGUF \
@@ -63,7 +66,7 @@ python3 scripts/run_haru_webui.py \
   --haru-pkg ./Haru/haru \
   --lib ./Strata/build/libstrata_haru_standalone.so \
   --quant NVFP4 \
-  --device 0 --peer -1 --threads 3 \
+  --device 0 --peer -1 \
   --lm-head-int8 --network-profile local --webrtc off --host 127.0.0.1 --port 8998
 ```
 
@@ -75,14 +78,19 @@ Open **Advanced settings** (**詳細設定**) in the WebUI to adjust temperature
 
 ## Key CLI & Environment Options
 
+Run `python3 scripts/run_haru_webui.py --help` or `./Strata/build/strata-haru --help` to view all options and defaults.
+
 | Option / Env | Default (`strata-haru` / `run_haru_webui.py`) | Description |
 | :--- | :--- | :--- |
+| `--quant NAME` | `NVFP4` | Quantization folder under `--model-dir` (`NVFP4` is the officially supported quant in this release) |
 | `--device N` | `-1` (auto) / `0` | Primary CUDA GPU index |
-| `--peer N` | `-2` (auto P2P) / `-1` (off) | Peer GPU index (`-1` disables peer GPU) |
-| `--threads N` | `0` (auto) | Total CPU threads for host-resident MoE layers (e.g. `3` on 4-core CPUs) |
+| `--peer N` | `-2` (auto 2GPU) / `-1` (single GPU) | Peer CUDA GPU index: `-2` auto-selects a second GPU (P2P preferred, non-P2P host-staged fallback), `-1` disables peer GPU, `>=0` explicit peer |
+| `--threads N` | `0` (auto) | Total CPU threads for host-resident MoE layers (0 = physical cores − 1; e.g. `3` on 4-core CPUs) |
 | `--context N` | `32768` | Maximum context length in frames |
-| `STRATA_HARU_KV_Q8=1` | off (FP16 KV) | Store attention K and V in INT8 with one FP16 scale per 64 values. Applies to the CLI and WebUI process. |
+| `--kv fp16\|int8` / `STRATA_HARU_KV_Q8=1` | `fp16` | Store attention K and V in FP16 (default) or INT8 with one FP16 scale per 64 values (~half KV VRAM) |
 | `--lm-head-int8` | off / on (`--no-lm-head-int8` disables) | Per-row INT8 `lm_head` with exact FP32 stream token rows (saves ~0.7 GiB VRAM) |
+| `--host-mmap auto\|on\|off` / `STRATA_HOST_MMAP=0/1` | `auto` | Host experts via direct-mmap GGUF instead of a RAM arena (`auto` engages direct-mmap when RAM headroom < 12 GiB: with 64 GB RAM a 32 GB card stays on the faster arena, a 24 GB card uses direct-mmap) |
+| `--stream-prefill auto\|on\|off` / `STRATA_HARU_MAIN_STREAM_PF=0/1` | `auto` | Single-GPU streaming prefill of host MoE layers (`auto`: `T >= 256` with RAM-arena experts; `on`/`1` forces on, `off`/`0` disables) |
 | `--temperature N` | N/A / `0.7` | Text sampling temperature. Use `0` to pick the most likely token. |
 | `--top-k N` | N/A / `25` | Cap the number of text token candidates. Use `0` to include all candidates. |
 | `--top-p N` | N/A / `1.0` | Keep the smallest set of candidates that reaches this cumulative probability. Set a value above `0` and up to `1`. |
@@ -91,8 +99,6 @@ Open **Advanced settings** (**詳細設定**) in the WebUI to adjust temperature
 | `--webrtc` | N/A / `auto` | `run_haru_webui.py` WebRTC mode: `on` for local/LAN without TURN, `auto` when TURN is configured, `off` to disable |
 | `STRATA_HARU_GPU_LAYERS=N` | auto | Override number of MoE layers placed on the primary GPU |
 | `HARU_NO_PROMPT_CACHE=1` | `0` | Disable prompt KV/GDN snapshot caching |
-| `STRATA_HARU_MAIN_STREAM_PF=0/1` | auto | Single-GPU streaming prefill of host MoE layers (auto: `T >= 256` with RAM-arena experts; `1` forces on, `0` off) |
-| `STRATA_HOST_MMAP=0/1` | auto | Host experts via direct-mmap GGUF instead of a RAM arena (auto when RAM headroom < 12 GiB; with 64 GB RAM a 32 GB card stays on the faster arena, a 24 GB card uses direct-mmap) |
 
 ## CUDA Smoke Test
 

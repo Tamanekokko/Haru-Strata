@@ -8,9 +8,9 @@ A clean, **Haru-only patch set** on top of upstream [`Niko1221/Strata`](https://
 
 | Feature | `vLLM-Omni` (`haru_vllm`) | `haru_llama` (Official) | `speech.cpp` | **`Haru-Strata` (This Repo)** |
 | :--- | :--- | :--- | :--- | :--- |
-| **Zero PyTorch / Zero Python Runtime** | No | No (Audio/LM head in PyTorch) | Yes (ggml C++) | **Yes (Pure C++20/CUDA)** |
-| **Native NVIDIA CUDA Kernels + CUDA Graphs** | Yes | LM only (`llama.cpp`) | No (Vulkan / Metal / CPU) | **Yes (`sm_70`..`sm_120`)** |
-| **Runs Official GGUF Directly (No Re-conversion)** | No (HF safetensors) | Yes | No (80 GB custom GGUF) | **Yes (`NVFP4` & `IQ2_S-IQ4_XS`)** |
+| **Zero PyTorch / Runtime** | No | No (Audio/LM head in PyTorch) | Yes (ggml C++) | **Zero PyTorch (CLI/C ABI: Pure C++20/CUDA; WebUI: Python)** |
+| **Native NVIDIA CUDA Kernels + CUDA Graphs** | Yes | LM only (`llama.cpp`) | No (Vulkan / Metal / CPU) | **Yes (CUDA only, `sm_70`..`sm_120`)** |
+| **Runs Official GGUF Directly (No Re-conversion)** | No (HF safetensors) | Yes | No (80 GB custom GGUF) | **Yes (`NVFP4` officially supported)** |
 | **Single-GPU Hybrid GPU Streaming Prefill** | N/A (Full GPU only) | No (CPU prefill for host layers) | Vulkan hybrid | **Yes (Double-buffered H2D + GPU MoE)** |
 | **Non-P2P Dual-GPU Layer-Split** | TP requires NVLink/P2P | No (single GPU) | No | **Yes (Host-staged `cudaMemcpyPeerAsync`)** |
 | **Official React WebUI + WebRTC (Zero PyTorch)** | Yes | Yes (with PyTorch) | Built-in UI | **Yes (Zero-PyTorch + `aiortc` WebRTC)** |
@@ -19,7 +19,7 @@ A clean, **Haru-only patch set** on top of upstream [`Niko1221/Strata`](https://
 ### Key Engine Optimizations
 - **Single-GPU Streaming Prefill (`STRATA_HARU_MAIN_STREAM_PF`)**: Streams host-resident MoE layers into double-buffered 16-expert VRAM staging buffers (`~170 MiB`) overlapped with GPU `native_expert_grouped` execution. Auto-enabled for `T >= 256` prompt prefills when host experts live in the RAM arena (not under direct-mmap, which is auto-selected when RAM headroom is < 12 GiB, e.g. 64 GB RAM with a 24 GB card); `=1` forces it on for `T >= 32`, `=0` disables it.
 - **Voice Latent Cache + Prompt Snapshot Cache**: Caches encoded `VibeVoiceCodec` reference latents across character-card changes (0 ms re-encode) and snapshots full KV + Gated DeltaNet states for instant repeated starts.
-- **Optional INT8 KV cache**. Set `STRATA_HARU_KV_Q8=1` to reduce attention cache memory. The default cache uses FP16.
+- **Optional INT8 KV cache**: Pass `--kv int8` (or set `STRATA_HARU_KV_Q8=1`) to halve attention KV cache VRAM. The default cache uses FP16 (`--kv fp16`).
 - **Compact Non-LM Footprint (`~2.06 GiB` VRAM)**: Native CUDA `VibeVoiceCodec`, `MeanFlowHead`, `AudioProjector`, and per-row INT8 `lm_head` with exact FP32 stream-token rows leave maximum VRAM for GPU-resident MoE layers.
 - **Low-Latency WebRTC + Official React WebUI**: Supports official `haru.webrtc` (`aiortc` 20 ms Opus + jitter buffer + PLC) and `local` network profile (`133.3 ms` playout start / `60 ms` catchup) with **zero `torch` import**.
 
@@ -33,7 +33,12 @@ cd Haru-Strata
 ./scripts/apply_and_build.sh
 ```
 
-For V100, select CUDA 12.9 with `CUDACXX=/usr/local/cuda-12.9/bin/nvcc` when running the build script. [Build guide](docs/HARU_STANDALONE.md)
+**CUDA requirements (CUDA only, 1GPU & 2GPU):**
+- **V100 (`sm_70`)**: CUDA 12.1–12.9 (**12.9 recommended**; CUDA 13 removed Volta support). Pass `CUDACXX=/usr/local/cuda-12.9/bin/nvcc ./scripts/apply_and_build.sh`.
+- **Turing–Hopper (`sm_75`..`sm_90`)**: CUDA 12.1+ or CUDA 13.0+.
+- **Blackwell (`sm_120`, RTX 5090 / RTX PRO 6000)**: **CUDA 13.0+** (strongly recommended to enable `strata_pf_fp4` FP4 kernels and avoid CUDA 12.8 long-prompt instability).
+
+Run `./scripts/apply_and_build.sh --help` for build options, or see the [Build guide](docs/HARU_STANDALONE.md).
 
 Outputs:
 - `./Strata/build/strata-haru` — Standalone C++20/CUDA offline CLI & benchmark tool
@@ -41,17 +46,12 @@ Outputs:
 
 ### 2. Download `Haru-122B-A10B-Preview-GGUF` (selective download)
 
-Avoid full `git clone` (~246 GiB). Download only the quantization you need:
+This release officially supports **`NVFP4`** only (additional quantizations may be added in future releases). Avoid full `git clone` (~246 GiB) and download only the `NVFP4` files:
 
 ```bash
-# Recommended NVFP4 (~74 GiB)
+# Official NVFP4 (~74 GiB)
 hf download higurashi-ai/Haru-122B-A10B-Preview-GGUF \
   --include "*.json" "*.safetensors" "NVFP4/*" \
-  --local-dir ./Haru-122B-A10B-Preview-GGUF
-
-# Smaller IQ2_S-IQ4_XS (~50 GiB)
-hf download higurashi-ai/Haru-122B-A10B-Preview-GGUF \
-  --include "*.json" "*.safetensors" "IQ2_S-IQ4_XS/*" \
   --local-dir ./Haru-122B-A10B-Preview-GGUF
 ```
 
@@ -61,12 +61,12 @@ hf download higurashi-ai/Haru-122B-A10B-Preview-GGUF \
 git clone --branch haru-speech-v0.2.0 https://github.com/higurashi-ai/Haru.git ./Haru
 pip install "aiohttp>=3.10,<4" numpy "sphn>=0.2,<0.3" soundfile scipy
 
-# Single 24-32 GB GPU (V100 32GB / RTX 4090 / RTX 5090) + 64 GB RAM
+# Single 24-32 GB GPU (V100 32GB / RTX 4090 / RTX 5090) + 64 GB+ RAM
 python3 scripts/run_haru_webui.py \
   --model-dir ./Haru-122B-A10B-Preview-GGUF \
   --haru-pkg ./Haru/haru \
   --lib ./Strata/build/libstrata_haru_standalone.so \
-  --quant NVFP4 --device 0 --peer -1 --threads 3 \
+  --quant NVFP4 --device 0 --peer -1 \
   --lm-head-int8 --network-profile local --webrtc off \
   --host 127.0.0.1 --port 8998
 
@@ -89,9 +89,11 @@ python3 scripts/run_haru_webui.py \
   --host 127.0.0.1 --port 8998
 ```
 
-Open `http://localhost:8998/`, grant microphone access, and upload or record a reference voice. Use **Advanced settings** to change sampling and speech onset bias for new conversations. [WebUI and optional WebRTC setup](docs/HARU_STANDALONE.md#official-haru-react-webui-zero-pytorch)
+CPU thread count is auto-selected by default (physical cores − 1; e.g. pass `--threads 3` explicitly on a 4-core CPU). Add `--kv int8` to halve attention KV cache VRAM. Run `python3 scripts/run_haru_webui.py --help` to list all options and defaults.
 
-For offline WAV benchmarking without Python, run `./Strata/build/strata-haru --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 --device 0 --peer -1 --threads 3 --lm-head-int8 --out-wav out.wav`.
+Open `http://localhost:8998/`, grant microphone access, and upload or record a reference voice. Use **Advanced settings** (**詳細設定**) to change sampling and speech onset bias for new conversations. [WebUI and optional WebRTC setup](docs/HARU_STANDALONE.md#official-haru-react-webui-zero-pytorch)
+
+For offline WAV benchmarking without Python, run `./Strata/build/strata-haru --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 --device 0 --peer -1 --lm-head-int8 --out-wav out.wav` (`./Strata/build/strata-haru --help` lists all options).
 
 ## Responsible Use & Licensing
 
