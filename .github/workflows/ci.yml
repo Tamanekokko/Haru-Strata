@@ -1,0 +1,357 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  STRATA_BASE_COMMIT: c6f6427d9de9016fd92d13e29740f65625261df7
+
+jobs:
+  lint-and-webui:
+    name: Patch, Scripts & WebUI Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Haru-Strata
+        uses: actions/checkout@v4
+
+      - name: Repository hygiene checks
+        run: |
+          test -f LICENSE
+          test -f THIRD_PARTY_NOTICES.md
+          test -f patches/haru-strata.patch
+          # Ensure no model weights or audio binaries are tracked
+          if git ls-files | grep -iE '\.(wav|mp3|ogg|flac|gguf|safetensors|pt|pth|bin)$'; then
+            echo "ERROR: Unexpected binary/model/audio file tracked in git!" >&2
+            exit 1
+          fi
+          # Ensure no private hostnames or local /home paths leak into tracked files
+          if git grep -nE 'tail[a-z0-9]+\.ts\.net|/home/ryu/' -- . ':!.github/workflows/ci.yml'; then
+            echo "ERROR: Private hostname or local home path found in tracked files!" >&2
+            exit 1
+          fi
+
+      - name: Verify clean patch apply on upstream Strata
+        run: |
+          git init Strata-check
+          git -C Strata-check remote add origin https://github.com/Niko1221/Strata.git
+          git -C Strata-check fetch --depth 1 origin "${STRATA_BASE_COMMIT}"
+          git -C Strata-check checkout -q FETCH_HEAD
+          git -C Strata-check apply --check "${GITHUB_WORKSPACE}/patches/haru-strata.patch"
+          git -C Strata-check apply --whitespace=nowarn "${GITHUB_WORKSPACE}/patches/haru-strata.patch"
+          rm -rf Strata-check
+
+      - name: Test apply_and_build.sh CLI & CUDA version guards
+        run: |
+          bash -n scripts/apply_and_build.sh
+          ./scripts/apply_and_build.sh --help >/dev/null
+          set +e
+          ./scripts/apply_and_build.sh --unknown-flag 2>/dev/null
+          rc=$?
+          set -e
+          test "$rc" -eq 2
+
+          # Stub-nvcc tests for CUDA 12.0 reject, sm_70 + CUDA 13 reject, sm_120 + CUDA 12 warn, CMakeCache SM60 reset
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          git init -q "$TMPDIR/Strata"
+          git -C "$TMPDIR/Strata" config user.email "ci@example.com"
+          git -C "$TMPDIR/Strata" config user.name "CI"
+          touch "$TMPDIR/Strata/dummy"
+          git -C "$TMPDIR/Strata" add dummy
+          git -C "$TMPDIR/Strata" commit -q -m init
+
+          # Create a patched dummy script wrapper that bypasses clone/apply to exercise guard logic cleanly
+          cat > "$TMPDIR/make_nvcc.sh" <<'EOF'
+          #!/usr/bin/env bash
+          printf '#!/usr/bin/env bash\necho "Cuda compilation tools, release %s, V%s.0"\n' "$1" "$1" > "$2"
+          chmod +x "$2"
+          EOF
+          chmod +x "$TMPDIR/make_nvcc.sh"
+          "$TMPDIR/make_nvcc.sh" "12.0" "$TMPDIR/nvcc-12.0"
+          "$TMPDIR/make_nvcc.sh" "12.9" "$TMPDIR/nvcc-12.9"
+          "$TMPDIR/make_nvcc.sh" "13.0" "$TMPDIR/nvcc-13.0"
+
+          cat > "$TMPDIR/cmake" <<'EOF'
+          #!/usr/bin/env bash
+          echo "STUB_CMAKE $*"
+          exit 0
+          EOF
+          chmod +x "$TMPDIR/cmake"
+
+          # Clone real base commit + apply patch once so apply_and_build.sh reaches step [3/4]
+          git init -q "$TMPDIR/StrataReal"
+          git -C "$TMPDIR/StrataReal" remote add origin https://github.com/Niko1221/Strata.git
+          git -C "$TMPDIR/StrataReal" fetch --depth 1 origin "${STRATA_BASE_COMMIT}"
+          git -C "$TMPDIR/StrataReal" checkout -q FETCH_HEAD
+          git -C "$TMPDIR/StrataReal" apply --whitespace=nowarn "${GITHUB_WORKSPACE}/patches/haru-strata.patch"
+
+          # 1) CUDA 12.0 must fail early
+          if PATH="$TMPDIR:$PATH" CUDACXX="$TMPDIR/nvcc-12.0" CUDA_ARCHS="89" ./scripts/apply_and_build.sh "$TMPDIR/StrataReal" 2>"$TMPDIR/err1"; then
+            echo "ERROR: CUDA 12.0 should have been rejected" >&2; exit 1
+          fi
+          grep -q "CUDA 12.0" "$TMPDIR/err1"
+
+          # 2) sm_70 + CUDA 13.0 must fail early
+          if PATH="$TMPDIR:$PATH" CUDACXX="$TMPDIR/nvcc-13.0" CUDA_ARCHS="70;89" ./scripts/apply_and_build.sh "$TMPDIR/StrataReal" 2>"$TMPDIR/err2"; then
+            echo "ERROR: sm_70 + CUDA 13.0 should have been rejected" >&2; exit 1
+          fi
+          grep -q "Volta" "$TMPDIR/err2"
+
+          # 3) sm_120 + CUDA 12.9 must warn and proceed
+          PATH="$TMPDIR:$PATH" CUDACXX="$TMPDIR/nvcc-12.9" CUDA_ARCHS="89;120f" ./scripts/apply_and_build.sh "$TMPDIR/StrataReal" 2>"$TMPDIR/err3" >/dev/null
+          grep -q "WARNING:" "$TMPDIR/err3"
+
+          # 4) CMakeCache STRATA_EXPERIMENTAL_SM60 mismatch must be cleared
+          mkdir -p "$TMPDIR/StrataReal/build/CMakeFiles"
+          echo "STRATA_EXPERIMENTAL_SM60:BOOL=OFF" > "$TMPDIR/StrataReal/build/CMakeCache.txt"
+          PATH="$TMPDIR:$PATH" CUDACXX="$TMPDIR/nvcc-12.9" CUDA_ARCHS="70" ./scripts/apply_and_build.sh "$TMPDIR/StrataReal" 2>"$TMPDIR/err4" >/dev/null
+          grep -q "STRATA_EXPERIMENTAL_SM60" "$TMPDIR/err4"
+          test ! -f "$TMPDIR/StrataReal/build/CMakeCache.txt"
+
+      - name: Check Python scripts syntax & dependency-free --help
+        run: |
+          python3 -m py_compile scripts/run_haru_webui.py scripts/haru_sampling_ui.py
+          python3 scripts/run_haru_webui.py --help >/dev/null
+
+      - name: Install Python test dependencies
+        run: python3 -m pip install --quiet "aiohttp>=3.10,<4" numpy
+
+      - name: Run WebUI & sampling settings unit tests
+        run: |
+          python3 - <<'PY'
+          import argparse
+          import asyncio
+          import dataclasses
+          import os
+          import sys
+          import tempfile
+          from pathlib import Path
+          from aiohttp import web
+          from aiohttp.test_utils import TestClient, TestServer
+
+          sys.path.insert(0, "scripts")
+          import haru_sampling_ui as ui
+          import run_haru_webui as webui
+
+          # 1. _apply_engine_env_flags tests
+          os.environ["STRATA_HARU_KV_Q8"] = "1"
+          os.environ["STRATA_HOST_MMAP"] = "0"
+          os.environ["STRATA_HARU_MAIN_STREAM_PF"] = "1"
+          webui._apply_engine_env_flags(argparse.Namespace(kv=None, host_mmap=None, stream_prefill=None))
+          assert os.environ["STRATA_HARU_KV_Q8"] == "1"
+          assert os.environ["STRATA_HOST_MMAP"] == "0"
+          assert os.environ["STRATA_HARU_MAIN_STREAM_PF"] == "1"
+
+          webui._apply_engine_env_flags(argparse.Namespace(kv="fp16", host_mmap="on", stream_prefill="off"))
+          assert os.environ["STRATA_HARU_KV_Q8"] == "0"
+          assert os.environ["STRATA_HOST_MMAP"] == "1"
+          assert os.environ["STRATA_HARU_MAIN_STREAM_PF"] == "0"
+
+          webui._apply_engine_env_flags(argparse.Namespace(kv="int8", host_mmap="auto", stream_prefill="auto"))
+          assert os.environ["STRATA_HARU_KV_Q8"] == "1"
+          assert "STRATA_HOST_MMAP" not in os.environ
+          assert "STRATA_HARU_MAIN_STREAM_PF" not in os.environ
+
+          # 2. require_eop_bias fail-fast on old .so
+          orig_lib_cls = webui._StandaloneLib
+          class MockOldLib:
+              def __init__(self, _path):
+                  self.start_with_eop_bias = None
+                  self.lib = None
+          webui._StandaloneLib = MockOldLib
+          try:
+              b = webui.StrataStandaloneBackend(
+                  lib_path="fake.so", model_dir="m", quant="NVFP4", device=0, peer=-1,
+                  threads=0, context=32768, lm_head_int8=True, host_topk=0, reserve_gib=0.5,
+                  frame_cls=object, require_eop_bias=True,
+              )
+              try:
+                  b._load_sync()
+                  raise AssertionError("Expected RuntimeError for missing start_with_eop_bias")
+              except RuntimeError as exc:
+                  assert "rebuilding" in str(exc)
+          finally:
+              webui._StandaloneLib = orig_lib_cls
+
+          # 3. haru_sampling_ui HTTP hardening & UX tests
+          @dataclasses.dataclass
+          class DummySettings:
+              temperature: float = 0.7
+              top_k: int = 25
+              top_p: float = 1.0
+              seed: int | None = None
+
+          class DummyServer:
+              def __init__(self, static_dir):
+                  self.static_dir = static_dir
+                  self.sessions = {}
+              async def handle_index(self, _req):
+                  return web.Response(text="<html><body>ok</body></html>", content_type="text/html")
+              async def handle_create_session(self, _req):
+                  self.sessions["s1"] = DummySettings()
+                  return web.json_response({"id": "s1"})
+              def build_app(self):
+                  app = web.Application()
+                  app.router.add_get("/", self.handle_index)
+                  app.router.add_post("/api/session", self.handle_create_session)
+                  return app
+
+          async def run_http_tests():
+              with tempfile.TemporaryDirectory() as td:
+                  (Path(td) / "index.html").write_text("<html><body>hello</body></html>", encoding="utf-8")
+                  srv = DummyServer(td)
+                  defaults = {"temperature": 0.7, "top_k": 25, "top_p": 1.0, "seed": None, "eop_bias": 0.0}
+                  app = ui.build_app_with_sampling(srv, defaults, {}, "ja", DummySettings)
+                  async with TestClient(TestServer(app)) as client:
+                      # Light color scheme
+                      r = await client.get("/sampling-settings")
+                      assert r.status == 200
+                      body = await r.text()
+                      assert "color-scheme: light;" in body
+
+                      # Cross-site Origin rejected with 403
+                      r = await client.post(
+                          "/sampling-settings",
+                          data="temperature=0.5&top_k=20&top_p=0.9&seed=&eop_bias=1",
+                          headers={"Content-Type": "application/x-www-form-urlencoded", "Origin": "https://evil.example"},
+                      )
+                      assert r.status == 403
+
+                      # Sec-Fetch-Site: cross-site rejected with 403
+                      r = await client.post(
+                          "/sampling-settings",
+                          data="temperature=0.5&top_k=20&top_p=0.9&seed=&eop_bias=1",
+                          headers={"Content-Type": "application/x-www-form-urlencoded", "Sec-Fetch-Site": "cross-site"},
+                      )
+                      assert r.status == 403
+
+                      # Oversized chunked body rejected with 413
+                      async def huge_chunks():
+                          yield b"a=" + b"x" * 5000
+                      r = await client.post(
+                          "/sampling-settings",
+                          data=huge_chunks(),
+                          headers={"Content-Type": "application/x-www-form-urlencoded"},
+                      )
+                      assert r.status == 413
+
+                      # Same-host save succeeds (303 -> ?saved=1)
+                      host_origin = f"http://{client.host}:{client.port}"
+                      r = await client.post(
+                          "/sampling-settings",
+                          data="temperature=0.5&top_k=20&top_p=0.9&seed=42&eop_bias=1.5",
+                          headers={"Content-Type": "application/x-www-form-urlencoded", "Origin": host_origin},
+                          allow_redirects=False,
+                      )
+                      assert r.status == 303 and r.headers["Location"] == "/sampling-settings?saved=1"
+
+                      # Reset redirects to ?reset=1 and shows reset status message
+                      r = await client.post(
+                          "/sampling-settings",
+                          data="reset=1",
+                          headers={"Content-Type": "application/x-www-form-urlencoded", "Origin": host_origin},
+                          allow_redirects=False,
+                      )
+                      assert r.status == 303 and r.headers["Location"] == "/sampling-settings?reset=1"
+                      r2 = await client.get("/sampling-settings?reset=1")
+                      assert "起動時の設定に戻しました。" in await r2.text()
+
+          asyncio.run(run_http_tests())
+          assert "torch" not in sys.modules
+          print("ALL PYTHON & WEBUI TESTS PASSED")
+          PY
+
+  cpp-cpu-tests:
+    name: C++ CPU Unit & NVFP4 Parity Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Haru-Strata
+        uses: actions/checkout@v4
+
+      - name: Fetch upstream Strata and apply patch
+        run: |
+          git init Strata
+          git -C Strata remote add origin https://github.com/Niko1221/Strata.git
+          git -C Strata fetch --depth 1 origin "${STRATA_BASE_COMMIT}"
+          git -C Strata checkout -q FETCH_HEAD
+          git -C Strata apply --whitespace=nowarn "${GITHUB_WORKSPACE}/patches/haru-strata.patch"
+
+      - name: Build and run CPU unit tests
+        run: |
+          cmake -S Strata/engine -B Strata/build-cpu \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSTRATA_ENABLE_CUDA=OFF \
+            -DSTRATA_BUILD_TESTS=ON
+          cmake --build Strata/build-cpu \
+            --target model_family_test expert_placement_policy_test nvfp4_avx512_parity \
+            -j"$(nproc)"
+          ./Strata/build-cpu/model_family_test
+          ./Strata/build-cpu/expert_placement_policy_test
+          ./Strata/build-cpu/nvfp4_avx512_parity
+
+  cuda-build:
+    name: CUDA 12.9 Build (sm_70 V100 + sm_89 Ada) & C ABI Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout Haru-Strata
+        uses: actions/checkout@v4
+
+      - name: Install CUDA 12.9 Toolkit (nvcc + cudart + cublas)
+        run: |
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          rm -f cuda-keyring_1.1-1_all.deb
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            cuda-nvcc-12-9 cuda-cudart-dev-12-9 libcublas-dev-12-9
+          /usr/local/cuda-12.9/bin/nvcc --version
+
+      - name: Fetch upstream Strata at base commit
+        run: |
+          git init Strata
+          git -C Strata remote add origin https://github.com/Niko1221/Strata.git
+          git -C Strata fetch --depth 1 origin "${STRATA_BASE_COMMIT}"
+          git -C Strata checkout -q FETCH_HEAD
+
+      - name: Build strata-haru & libstrata_haru_standalone.so (sm_70;89)
+        env:
+          CUDACXX: /usr/local/cuda-12.9/bin/nvcc
+          CUDA_ARCHS: "70;89"
+        run: |
+          ./scripts/apply_and_build.sh "${GITHUB_WORKSPACE}/Strata"
+          cmake --build "${GITHUB_WORKSPACE}/Strata/build" --target haru_bridge_test -j"$(nproc)"
+
+      - name: Verify C ABI exports & CLI --help / exit codes
+        run: |
+          SYMS="$(nm -D --defined-only Strata/build/libstrata_haru_standalone.so | awk '$2 == "T" && $3 ~ /^strata_haru_standalone_/ {print $3}' | sort)"
+          echo "$SYMS"
+          for fn in \
+            strata_haru_standalone_create \
+            strata_haru_standalone_destroy \
+            strata_haru_standalone_start \
+            strata_haru_standalone_start_with_eop_bias \
+            strata_haru_standalone_step; do
+            echo "$SYMS" | grep -qx "$fn"
+          done
+          mkdir -p /tmp/ci-cuda-stubs
+          if [ -f /usr/local/cuda-12.9/lib64/stubs/libcuda.so ]; then
+            ln -sf /usr/local/cuda-12.9/lib64/stubs/libcuda.so /tmp/ci-cuda-stubs/libcuda.so.1
+          fi
+          export LD_LIBRARY_PATH="/usr/local/cuda-12.9/lib64:/tmp/ci-cuda-stubs:${LD_LIBRARY_PATH:-}"
+          ./Strata/build/strata-haru --help >/dev/null 2>&1
+          set +e
+          ./Strata/build/strata-haru --model-dir /tmp --kv invalid >/dev/null 2>&1
+          rc=$?
+          set -e
+          test "$rc" -eq 2
