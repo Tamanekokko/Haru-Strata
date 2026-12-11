@@ -222,9 +222,51 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
         "StrataSessionSettings", [("eop_bias", float, dataclasses.field(default=0.0))],
         bases=(session_settings_cls,),
     )
+    recorder_shim = (
+        '<script>(()=>{'
+        'const N=window.MediaRecorder;if(!N)return;'
+        'const ok=N.isTypeSupported?N.isTypeSupported.bind(N):null;'
+        'const hasAacMp4=!!(ok&&ok("video/mp4;codecs=avc1,mp4a.40.2"));'
+        'const hasWebm=!!(ok&&(ok("video/webm;codecs=vp8,opus")||ok("video/webm")));'
+        'function R(stream,options){'
+        'const o=options?{...options}:{};'
+        'const isV=(typeof o.mimeType==="string"&&o.mimeType.startsWith("video/"))||'
+        '(stream&&typeof stream.getVideoTracks==="function"&&stream.getVideoTracks().length>0);'
+        'let s=stream;const cl=[];'
+        'if(isV&&stream&&typeof stream.getVideoTracks==="function"&&typeof stream.getAudioTracks==="function"){'
+        'const vt=stream.getVideoTracks();'
+        'const at=stream.getAudioTracks().map(t=>{const c=t.clone();cl.push(c);return c;});'
+        's=new MediaStream([...vt,...at]);'
+        'if(!o.videoBitsPerSecond||o.videoBitsPerSecond>2500000)o.videoBitsPerSecond=2500000;'
+        'if(o.mimeType==="video/webm"&&ok&&ok("video/webm;codecs=vp8,opus"))o.mimeType="video/webm;codecs=vp8,opus";'
+        '}'
+        'const r=new N(s,o);'
+        'if(isV){'
+        'const st=r.start.bind(r);'
+        'r.start=ts=>st(ts??1000);'
+        'r.addEventListener("stop",()=>{for(const t of cl){try{t.stop();}catch(_){}}});'
+        '}'
+        'return r;'
+        '}'
+        'R.prototype=N.prototype;'
+        'R.isTypeSupported=m=>{'
+        'if(!ok)return false;'
+        'if((hasAacMp4||hasWebm)&&typeof m==="string"){'
+        'if(/^video\\/mp4\\b/i.test(m)&&/\\bopus\\b/i.test(m))return false;'
+        'if(/^video\\/mp4$/i.test(m)&&!hasAacMp4&&hasWebm)return false;'
+        '}'
+        'return ok(m);'
+        '};'
+        'window.MediaRecorder=R;'
+        '})();</script>'
+    )
     index_html = None
     if index_path.is_file():
         source = index_path.read_text(encoding="utf-8")
+        source, head_inserted = re.subn(r"</head\s*>", lambda match: recorder_shim + match[0],
+                                        source, count=1, flags=re.IGNORECASE)
+        if not head_inserted:
+            source = recorder_shim + source
         index_html, inserted = re.subn(r"</body\s*>", lambda match: panel + match[0],
                                        source, count=1, flags=re.IGNORECASE)
         if not inserted:
