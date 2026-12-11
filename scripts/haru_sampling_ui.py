@@ -6,6 +6,7 @@ import dataclasses
 import html
 import json
 import re
+import urllib.parse
 from pathlib import Path
 
 from aiohttp import web
@@ -67,7 +68,7 @@ def apply_request_sampling(settings):
     return apply(settings) if apply else settings
 
 
-def _sampling_page(values, japanese, saved=False, error=None):
+def _sampling_page(values, japanese, saved=False, reset=False, error=None):
     title = "詳細設定" if japanese else "Advanced settings"
     description = ("このブラウザで次に始める会話に適用されます。" if japanese
                    else "Applies to the next conversation you start in this browser.")
@@ -97,6 +98,8 @@ def _sampling_page(values, japanese, saved=False, error=None):
     status = ""
     if error:
         status = f'<p class="status" role="alert">{html.escape(error)}</p>'
+    elif reset:
+        status = '<p class="status" role="status">' + ("起動時の設定に戻しました。" if japanese else "Reset to startup defaults.") + "</p>"
     elif saved:
         status = '<p class="status" role="status">' + ("保存しました。" if japanese else "Settings saved.") + "</p>"
     page = f"""<!doctype html>
@@ -104,7 +107,7 @@ def _sampling_page(values, japanese, saved=False, error=None):
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Haru</title>
 <style>
-:root {{ color-scheme: light dark; font: 16px/1.55 system-ui, sans-serif; }}
+:root {{ color-scheme: light; font: 16px/1.55 system-ui, sans-serif; }}
 body {{ margin: 0; padding: clamp(16px, 4vw, 28px); color: CanvasText; background: Canvas; }}
 main {{ max-width: 30rem; margin: 0 auto; }}
 main > p:first-child {{ margin-block: 0 16px; }}
@@ -209,24 +212,40 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
         return response
 
     async def get_settings(request):
-        return _sampling_page({**defaults, **_browser_sampling(request)}, japanese, saved=request.query.get("saved") == "1")
+        return _sampling_page(
+            {**defaults, **_browser_sampling(request)},
+            japanese,
+            saved=request.query.get("saved") == "1",
+            reset=request.query.get("reset") == "1",
+        )
 
     async def save_settings(request):
         if request.headers.get("Sec-Fetch-Site") == "cross-site":
+            raise web.HTTPForbidden()
+        origin = request.headers.get("Origin")
+        if origin and origin not in (f"http://{request.host}", f"https://{request.host}"):
             raise web.HTTPForbidden()
         if request.content_type != "application/x-www-form-urlencoded":
             raise web.HTTPUnsupportedMediaType()
         if request.content_length is not None and request.content_length > 4096:
             raise web.HTTPRequestEntityTooLarge(max_size=4096, actual_size=request.content_length)
-        form = await request.post()
-        response = web.HTTPSeeOther(location=f"{_PAGE}?saved=1")
+        raw = await request.content.read(4097)
+        if len(raw) > 4096:
+            raise web.HTTPRequestEntityTooLarge(max_size=4096, actual_size=len(raw))
+        try:
+            parsed_qs = urllib.parse.parse_qs(raw.decode("utf-8"), keep_blank_values=True)
+        except UnicodeDecodeError:
+            raise web.HTTPBadRequest(text="invalid UTF-8 form body") from None
+        form = {key: vals[-1] for key, vals in parsed_qs.items()}
         if form.get("reset") == "1":
+            response = web.HTTPSeeOther(location=f"{_PAGE}?reset=1")
             response.del_cookie(_COOKIE, path="/")
         else:
             try:
                 values = _parse_sampling(form, japanese)
             except ValueError as exc:
                 return _sampling_page(form, japanese, error=str(exc))
+            response = web.HTTPSeeOther(location=f"{_PAGE}?saved=1")
             # Store decimal strings so 64-bit seeds round-trip without JavaScript precision loss.
             cookie = json.dumps({key: "" if value is None else str(value) for key, value in values.items()})
             response.set_cookie(_COOKIE, cookie, path="/", max_age=30 * 86400, httponly=True,

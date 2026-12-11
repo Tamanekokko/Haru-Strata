@@ -267,7 +267,7 @@ class StrataStandaloneConversation:
 class StrataStandaloneBackend:
     def __init__(self, lib_path: str, model_dir: str, quant: str, device: int, peer: int,
                  threads: int, context: int, lm_head_int8: bool, host_topk: int, reserve_gib: float,
-                 frame_cls):
+                 frame_cls, require_eop_bias: bool = False):
         self._lib_path = lib_path
         self._model_dir = model_dir
         self._quant = quant
@@ -279,6 +279,7 @@ class StrataStandaloneBackend:
         self._host_topk = host_topk
         self._reserve_gib = reserve_gib
         self._frame_cls = frame_cls
+        self._require_eop_bias = require_eop_bias
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="strata-haru")
         self._lib: _StandaloneLib | None = None
         self._handle: int | None = None
@@ -290,6 +291,8 @@ class StrataStandaloneBackend:
 
     def _load_sync(self) -> None:
         self._lib = _StandaloneLib(self._lib_path)
+        if self._require_eop_bias and self._lib.start_with_eop_bias is None:
+            raise RuntimeError("Speech onset bias (--eop-bias) requires rebuilding libstrata_haru_standalone.so")
         err = ctypes.create_string_buffer(1024)
         handle = self._lib.lib.strata_haru_standalone_create(
             self._model_dir.encode("utf-8"),
@@ -404,46 +407,116 @@ def _install_server_safety_wrappers(server) -> None:
         server.handle_webrtc_offer = _safe_handle_webrtc_offer
 
 
+def _apply_engine_env_flags(args: argparse.Namespace) -> None:
+    """Translate explicit engine CLI flags to Strata environment variables before loading."""
+    if args.kv is not None:
+        os.environ["STRATA_HARU_KV_Q8"] = "1" if args.kv == "int8" else "0"
+    if args.host_mmap is not None:
+        if args.host_mmap == "auto":
+            os.environ.pop("STRATA_HOST_MMAP", None)
+        else:
+            os.environ["STRATA_HOST_MMAP"] = "1" if args.host_mmap == "on" else "0"
+    if args.stream_prefill is not None:
+        if args.stream_prefill == "auto":
+            os.environ.pop("STRATA_HARU_MAIN_STREAM_PF", None)
+        else:
+            os.environ["STRATA_HARU_MAIN_STREAM_PF"] = "1" if args.stream_prefill == "on" else "0"
+
+
 def main() -> None:
-    p = argparse.ArgumentParser(description="Official Haru React WebUI over zero-PyTorch libstrata_haru_standalone.so")
-    p.add_argument("--lib", default=_default_lib_path(), help="Path to libstrata_haru_standalone.so")
-    p.add_argument("--model-dir", default=os.environ.get("HARU_MODEL_DIR", ""),
-                   required=not bool(os.environ.get("HARU_MODEL_DIR")),
-                   help="Directory containing config.json, codec.safetensors, tokenizer.json, and <quant>/")
-    p.add_argument("--haru-pkg", default=os.environ.get("HARU_PKG_DIR", ""),
-                   help="Optional path to official Haru python package root (added to sys.path)")
-    p.add_argument("--quant", default="NVFP4")
-    p.add_argument("--device", type=int, default=0)
-    p.add_argument("--peer", type=int, default=-1)
-    p.add_argument("--threads", type=int, default=0)
-    p.add_argument("--context", type=int, default=32768)
-    p.add_argument("--lm-head-int8", action=argparse.BooleanOptionalAction, default=True,
-                   help="Quantize lm_head to INT8 to save VRAM (default: enabled; use --no-lm-head-int8 for FP16)")
-    p.add_argument("--host-topk", type=int, default=0)
-    p.add_argument("--reserve-gib", type=float, default=0.5)
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=8998)
-    p.add_argument("--language", default="ja")
-    p.add_argument("--time-limit", type=int, default=7200)
-    p.add_argument("--temperature", type=float,
-                   help="Text sampling temperature (default: 0.7; 0 selects the most likely token)")
-    p.add_argument("--top-k", type=int,
-                   help="Maximum candidate text tokens per frame (default: 25; 0 includes all tokens)")
-    p.add_argument("--top-p", type=float,
-                   help="Text sampling probability cutoff, in (0, 1] (default: 1)")
-    p.add_argument("--seed", type=int,
-                   help="Fixed sampling seed for each conversation (default: random)")
-    p.add_argument("--eop-bias", type=float,
-                   help="Speech onset bias from -5 to 5; positive encourages Haru to speak during pauses (default: 0)")
-    p.add_argument("--network-profile", default="internet", choices=["local", "internet"],
-                   help="Buffering profile between browser and server (default: internet, matching official Haru; use local for same-machine loopback)")
-    p.add_argument("--webrtc", default="auto", choices=["auto", "on", "off"],
-                   help="WebRTC low-latency Opus transport via official haru.webrtc (auto requires TURN; use 'on' for local LAN/localhost WebRTC)")
-    p.add_argument("--ice-servers-file", default=None, help="Optional JSON file of RTCIceServer entries for WebRTC")
-    p.add_argument("--playout-start-ms", type=float, default=None,
-                   help="Optional override for client playout start buffer in ms (default: from --network-profile)")
-    p.add_argument("--catchup-target-ms", type=float, default=None,
-                   help="Optional override for client catchup target in ms (default: from --network-profile)")
+    examples = (
+        "examples:\n"
+        "  # Single GPU (localhost, WebSocket)\n"
+        "  python3 scripts/run_haru_webui.py \\\n"
+        "    --model-dir ./Haru-122B-A10B-Preview-GGUF \\\n"
+        "    --haru-pkg ./Haru/haru \\\n"
+        "    --device 0 --peer -1 --network-profile local --webrtc off\n"
+        "\n"
+        "  # Dual GPU (P2P or non-P2P) with INT8 KV cache\n"
+        "  python3 scripts/run_haru_webui.py \\\n"
+        "    --model-dir ./Haru-122B-A10B-Preview-GGUF \\\n"
+        "    --haru-pkg ./Haru/haru \\\n"
+        "    --device 0 --peer 1 --kv int8 --network-profile local --webrtc off\n"
+        "\n"
+        "environment variables (CLI flags take precedence when passed):\n"
+        "  HARU_MODEL_DIR             Default for --model-dir\n"
+        "  HARU_PKG_DIR               Default for --haru-pkg\n"
+        "  STRATA_HARU_KV_Q8=1        INT8 KV cache (same as --kv int8)\n"
+        "  STRATA_HOST_MMAP=0/1       Force RAM arena (0) or direct-mmap (1) (same as --host-mmap)\n"
+        "  STRATA_HARU_MAIN_STREAM_PF=0/1  Single-GPU streaming prefill (same as --stream-prefill)\n"
+        "  STRATA_HARU_GPU_LAYERS=N   Override number of MoE layers placed on the primary GPU\n"
+        "  HARU_NO_PROMPT_CACHE=1     Disable prompt KV/GDN snapshot caching"
+    )
+    p = argparse.ArgumentParser(
+        description="Official Haru React WebUI over zero-PyTorch libstrata_haru_standalone.so.",
+        epilog=examples,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
+    paths = p.add_argument_group("model & paths")
+    paths.add_argument("--model-dir", default=os.environ.get("HARU_MODEL_DIR", ""),
+                       required=not bool(os.environ.get("HARU_MODEL_DIR")),
+                       help="Directory containing config.json, codec.safetensors, tokenizer.json, and <quant>/ (env: HARU_MODEL_DIR)")
+    paths.add_argument("--quant", default="NVFP4",
+                       help="Quantization directory under --model-dir (default: NVFP4; only NVFP4 is officially supported in this release)")
+    paths.add_argument("--lib", default=_default_lib_path(),
+                       help="Path to libstrata_haru_standalone.so (default: auto-detected under ./Strata/build)")
+    paths.add_argument("--haru-pkg", default=os.environ.get("HARU_PKG_DIR", ""),
+                       help="Optional path to official Haru python package root added to sys.path (env: HARU_PKG_DIR)")
+
+    eng = p.add_argument_group("Strata engine (CUDA / CPU offload)")
+    eng.add_argument("--device", type=int, default=0,
+                     help="Primary CUDA GPU index, or -1 for auto (default: 0)")
+    eng.add_argument("--peer", type=int, default=-1,
+                     help="Peer CUDA GPU index: -1 single GPU (default), -2 auto 2GPU (P2P or host-staged), >=0 explicit GPU")
+    eng.add_argument("--threads", type=int, default=0,
+                     help="CPU worker threads for host-resident MoE layers; 0 selects physical cores - 1 (default: 0)")
+    eng.add_argument("--context", type=int, default=32768,
+                     help="Maximum context length in frames (default: 32768)")
+    eng.add_argument("--kv", choices=["fp16", "int8"], default=None,
+                     help="Attention KV cache format: fp16 (default) or int8 (~half KV VRAM; sets STRATA_HARU_KV_Q8)")
+    eng.add_argument("--lm-head-int8", action=argparse.BooleanOptionalAction, default=True,
+                     help="Quantize lm_head to INT8 to save ~0.7 GiB VRAM (default: enabled; use --no-lm-head-int8 for FP16)")
+    eng.add_argument("--host-topk", type=int, default=0,
+                     help="Active experts per token on host-only layers, 1..8 (default: 0 = full top-8; e.g. 6 speeds up CPU offload)")
+    eng.add_argument("--reserve-gib", type=float, default=0.5,
+                     help="VRAM kept free on the primary GPU for runtime workspaces in GiB (default: 0.5)")
+    eng.add_argument("--host-mmap", choices=["auto", "on", "off"], default=None,
+                     help="Host expert storage: auto (direct-mmap when RAM headroom < 12 GiB), on (direct-mmap), off (RAM arena)")
+    eng.add_argument("--stream-prefill", choices=["auto", "on", "off"], default=None,
+                     help="Single-GPU streaming prefill for host MoE layers: auto (RAM arena & T>=256), on, or off")
+
+    samp = p.add_argument_group("sampling (defaults for new conversations; also editable in WebUI)")
+    samp.add_argument("--temperature", type=float,
+                      help="Text sampling temperature (default: 0.7; 0 selects the most likely token)")
+    samp.add_argument("--top-k", type=int,
+                      help="Maximum candidate text tokens per frame (default: 25; 0 includes all tokens)")
+    samp.add_argument("--top-p", type=float,
+                      help="Text sampling probability cutoff, in (0, 1] (default: 1)")
+    samp.add_argument("--seed", type=int,
+                      help="Fixed sampling seed for each conversation (default: random)")
+    samp.add_argument("--eop-bias", type=float,
+                      help="Speech onset bias from -5 to 5; positive encourages Haru to speak during pauses (default: 0)")
+
+    srv = p.add_argument_group("server & transport")
+    srv.add_argument("--host", default="127.0.0.1",
+                     help="Address to listen on (default: 127.0.0.1; use 0.0.0.0 for all interfaces)")
+    srv.add_argument("--port", type=int, default=8998,
+                     help="HTTP/WebSocket port to listen on (default: 8998)")
+    srv.add_argument("--language", default="ja",
+                     help="Default UI language preselected on first visit (default: ja)")
+    srv.add_argument("--time-limit", type=int, default=7200,
+                     help="Maximum conversation length in seconds (default: 7200)")
+    srv.add_argument("--network-profile", default="internet", choices=["local", "internet"],
+                     help="Buffering profile between browser and server (default: internet, matching official Haru; use local for same-machine loopback)")
+    srv.add_argument("--webrtc", default="auto", choices=["auto", "on", "off"],
+                     help="WebRTC low-latency Opus transport via official haru.webrtc (default: auto; use 'on' for LAN/localhost WebRTC, 'off' for WebSocket only)")
+    srv.add_argument("--ice-servers-file", default=None,
+                     help="Optional JSON file of RTCIceServer entries for WebRTC")
+    srv.add_argument("--playout-start-ms", type=float, default=None,
+                     help="Optional override for client playout start buffer in ms (default: from --network-profile)")
+    srv.add_argument("--catchup-target-ms", type=float, default=None,
+                     help="Optional override for client catchup target in ms (default: from --network-profile)")
     args = p.parse_args()
 
     sampling = {key: getattr(args, key) for key in SAMPLING_FIELDS if getattr(args, key) is not None}
@@ -451,6 +524,14 @@ def main() -> None:
         validate_sampling(sampling)
     except ValueError as exc:
         p.error(str(exc))
+    if args.host_topk < 0 or args.host_topk > 8:
+        p.error("--host-topk must be between 0 and 8")
+    if args.context < 64:
+        p.error("--context must be >= 64")
+    if args.threads < 0:
+        p.error("--threads must be >= 0")
+
+    _apply_engine_env_flags(args)
 
     if args.haru_pkg:
         sys.path.insert(0, args.haru_pkg)
@@ -479,7 +560,7 @@ def main() -> None:
         lib_path=args.lib, model_dir=args.model_dir, quant=args.quant,
         device=args.device, peer=args.peer, threads=args.threads, context=args.context,
         lm_head_int8=args.lm_head_int8, host_topk=args.host_topk, reserve_gib=args.reserve_gib,
-        frame_cls=Frame,
+        frame_cls=Frame, require_eop_bias=bool(args.eop_bias),
     )
     dropped = [k for k in raw_opts if k not in valid_params]
     if dropped:

@@ -8,6 +8,54 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 UPSTREAM_URL="${STRATA_UPSTREAM_URL:-https://github.com/Niko1221/Strata.git}"
 BASE_COMMIT="c6f6427d9de9016fd92d13e29740f65625261df7"
+
+print_usage() {
+    cat <<EOF
+Usage: $0 [STRATA_DIR]
+
+Clone upstream Niko1221/Strata (${BASE_COMMIT:0:9}), apply patches/haru-strata.patch,
+and build strata-haru (offline CLI) and libstrata_haru_standalone.so (C ABI).
+
+Arguments:
+  STRATA_DIR               Target checkout directory (default: ${REPO_ROOT}/Strata)
+
+Options:
+  -h, --help               Show this help message and exit
+
+Environment variables:
+  CUDACXX                  Path to nvcc (e.g. /usr/local/cuda-12.9/bin/nvcc for V100)
+  CUDA_ARCHS               Semicolon-separated SM list (default: auto-detected via nvidia-smi)
+  JOBS                     Parallel build jobs (default: nproc)
+  HARU_FORCE_REAPPLY=1     Reset an existing patched Strata checkout and reapply cleanly
+  STRATA_UPSTREAM_URL      Override upstream Strata git URL
+
+Examples:
+  # Auto-detect installed CUDA GPUs (Turing..Hopper: CUDA 12.1+/13+; Blackwell: CUDA 13.0+)
+  $0
+
+  # V100 (sm_70) requires CUDA 12.1-12.9 (12.9 recommended; CUDA 13 removed Volta)
+  CUDACXX=/usr/local/cuda-12.9/bin/nvcc CUDA_ARCHS=70 $0
+
+  # Reapply updated patch onto an existing checkout
+  HARU_FORCE_REAPPLY=1 $0
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    print_usage
+    exit 0
+fi
+if [[ "${1:-}" == -* ]]; then
+    echo "ERROR: unknown option: $1" >&2
+    echo "Run '$0 --help' for usage." >&2
+    exit 2
+fi
+if (( $# > 1 )); then
+    echo "ERROR: expected at most one positional argument (STRATA_DIR)." >&2
+    echo "Run '$0 --help' for usage." >&2
+    exit 2
+fi
+
 STRATA_DIR="${1:-${REPO_ROOT}/Strata}"
 PATCH_FILE="${REPO_ROOT}/patches/haru-strata.patch"
 
@@ -95,12 +143,19 @@ fi
 # Detect CUDA version for safe fallback architecture list
 CUDA_MAJOR=12
 CUDA_MINOR=0
+NVCC_VER=""
 if [[ -n "${CUDACXX:-}" && -x "${CUDACXX}" ]]; then
     NVCC_VER="$("${CUDACXX}" --version 2>/dev/null | grep -oE 'release [0-9]+\.[0-9]+' | awk '{print $2}' || true)"
     if [[ -n "${NVCC_VER}" ]]; then
         CUDA_MAJOR="${NVCC_VER%%.*}"
         CUDA_MINOR="${NVCC_VER#*.}"
     fi
+fi
+
+# Reject CUDA < 12.1 (e.g. CUDA 12.0) early
+if [[ -n "${NVCC_VER:-}" ]] && (( CUDA_MAJOR < 12 || (CUDA_MAJOR == 12 && CUDA_MINOR == 0) )); then
+    echo "ERROR: CUDA ${NVCC_VER} (${CUDACXX}) is not supported (CUDA 12.0 fails on upstream iq_kernels.cu). Use CUDA 12.1-12.9 (12.9 recommended for V100) or CUDA 13.0+ (for Blackwell sm_120). Set CUDACXX to select another toolkit." >&2
+    exit 1
 fi
 
 # Auto-detect all unique installed GPU SM architectures unless CUDA_ARCHS is explicitly set
@@ -118,11 +173,41 @@ if [[ -z "${CUDA_ARCHS:-}" ]]; then
     fi
 fi
 
+# Inspect CUDA_ARCHS for Volta (sm_70) and Blackwell (sm_120)
+HAS_SM70=0
+HAS_SM120=0
+IFS=';' read -ra _ARCH_LIST <<< "${CUDA_ARCHS}"
+for a in "${_ARCH_LIST[@]}"; do
+    a_base="${a%%[^0-9]*}"
+    case "${a_base}" in
+        60|61|70) HAS_SM70=1 ;;
+        120|121) HAS_SM120=1 ;;
+    esac
+done
+
+if (( HAS_SM70 == 1 )) && [[ -n "${NVCC_VER:-}" ]] && (( CUDA_MAJOR >= 13 )); then
+    echo "ERROR: CUDA_ARCHS (${CUDA_ARCHS}) includes sm_70/Volta, which CUDA ${NVCC_VER} removed. Install CUDA 12.9 and pass CUDACXX=/usr/local/cuda-12.9/bin/nvcc." >&2
+    exit 1
+fi
+
+if (( HAS_SM120 == 1 )) && [[ -n "${NVCC_VER:-}" ]] && (( CUDA_MAJOR < 13 )); then
+    echo "WARNING: CUDA_ARCHS (${CUDA_ARCHS}) includes Blackwell sm_120 with CUDA ${NVCC_VER}. CUDA 13.0+ is strongly recommended for sm_120 (enables strata_pf_fp4 and avoids CUDA 12.8 long-prompt instability)." >&2
+fi
+
 # Clear stale CMakeCache if CMAKE_CUDA_COMPILER differs from resolved CUDACXX
 if [[ -n "${CUDACXX:-}" && -f "${STRATA_DIR}/build/CMakeCache.txt" ]]; then
     CACHED_CUDA="$(grep -m1 '^CMAKE_CUDA_COMPILER:FILEPATH=' "${STRATA_DIR}/build/CMakeCache.txt" | cut -d= -f2- || true)"
     if [[ -n "${CACHED_CUDA}" && "$(readlink -f "${CACHED_CUDA}" 2>/dev/null || echo "${CACHED_CUDA}")" != "$(readlink -f "${CUDACXX}" 2>/dev/null || echo "${CUDACXX}")" ]]; then
         echo "NOTE: Cached CMAKE_CUDA_COMPILER (${CACHED_CUDA}) differs from CUDACXX (${CUDACXX}); clearing stale CMake cache." >&2
+        rm -rf "${STRATA_DIR}/build/CMakeCache.txt" "${STRATA_DIR}/build/CMakeFiles"
+    fi
+fi
+
+# Clear stale CMakeCache on STRATA_EXPERIMENTAL_SM60 mismatch
+if [[ -f "${STRATA_DIR}/build/CMakeCache.txt" ]]; then
+    CACHED_SM60="$(grep -m1 '^STRATA_EXPERIMENTAL_SM60:BOOL=' "${STRATA_DIR}/build/CMakeCache.txt" | cut -d= -f2- || true)"
+    if { (( HAS_SM70 == 1 )) && [[ "${CACHED_SM60}" == "OFF" ]]; } || { (( HAS_SM70 == 0 )) && [[ "${CACHED_SM60}" == "ON" ]]; }; then
+        echo "NOTE: Cached STRATA_EXPERIMENTAL_SM60 (${CACHED_SM60}) does not match CUDA_ARCHS (${CUDA_ARCHS}); clearing stale CMake cache." >&2
         rm -rf "${STRATA_DIR}/build/CMakeCache.txt" "${STRATA_DIR}/build/CMakeFiles"
     fi
 fi
