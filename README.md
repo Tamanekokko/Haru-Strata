@@ -1,9 +1,12 @@
 # Haru-Strata
 
 [![CI](https://github.com/kuraneko1/Haru-Strata/actions/workflows/ci.yml/badge.svg)](https://github.com/kuraneko1/Haru-Strata/actions/workflows/ci.yml)
+![Platform: Linux + NVIDIA CUDA](https://img.shields.io/badge/Platform-Linux%20%2B%20NVIDIA%20CUDA%20Only-76B900)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 English | [日本語](README.ja.md)
+
+> **Requirements**: **Linux + NVIDIA CUDA GPU only** (V100 `sm_70` through Blackwell `sm_120`, 1GPU & 2GPU, `NVFP4` officially supported). Windows, macOS, and AMD GPUs are not supported.
 
 A clean, **Haru-only patch set** on top of upstream [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) enabling **zero-PyTorch C++20/CUDA** real-time full-duplex speech inference for [`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) (`Haru-122B-A10B-Preview-GGUF`).
 
