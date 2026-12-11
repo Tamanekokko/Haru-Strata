@@ -16,8 +16,14 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
 from pathlib import Path
 
-import numpy as np
-from aiohttp import web
+try:
+    import numpy as np
+except ImportError:  # allow --help without third-party packages installed
+    np = None
+try:
+    from aiohttp import web
+except ImportError:
+    web = None
 
 if __package__:
     from .haru_sampling_ui import SAMPLING_FIELDS, apply_request_sampling, build_app_with_sampling, validate_sampling
@@ -532,6 +538,13 @@ def main() -> None:
         p.error("--threads must be >= 0")
 
     _apply_engine_env_flags(args)
+
+    missing_deps = [name for name, mod in (("numpy", np), ("aiohttp", web)) if mod is None]
+    if missing_deps:
+        p.error(
+            f"missing Python package(s): {', '.join(missing_deps)}. "
+            'Install them with: pip install "aiohttp>=3.10,<4" numpy "sphn>=0.2,<0.3" soundfile scipy'
+        )
 
     if args.haru_pkg:
         sys.path.insert(0, args.haru_pkg)

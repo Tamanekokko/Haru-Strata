@@ -9,7 +9,10 @@ import re
 import urllib.parse
 from pathlib import Path
 
-from aiohttp import web
+try:
+    from aiohttp import web
+except ImportError:  # allow importing validation/constants and --help without aiohttp installed
+    web = None
 
 
 SAMPLING_FIELDS = ("temperature", "top_k", "top_p", "seed", "eop_bias")
