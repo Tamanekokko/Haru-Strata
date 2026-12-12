@@ -146,5 +146,5 @@ python3 scripts/run_haru_webui.py \
 python3 scripts/run_haru_webui.py \
   --model-dir ./Haru-122B-A10B-Preview-GGUF --haru-pkg ./Haru/haru \
   --device 0 --peer 1 --dense-q8 --kv int8 --lm-head-int8 \
-  --reserve-gib 0.3 --threads 6 --network-profile local --webrtc off
+  --reserve-gib 0.5 --threads 6 --network-profile local --webrtc off
 ```

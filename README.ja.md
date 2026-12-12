@@ -1,148 +1,169 @@
-# Haru-Strata
+# Haru-Strata（AMD ROCm/HIP フォーク）
 
-[![CI](https://github.com/kuraneko1/Haru-Strata/actions/workflows/ci.yml/badge.svg)](https://github.com/kuraneko1/Haru-Strata/actions/workflows/ci.yml)
+[![CI](https://github.com/Tamanekokko/Haru-Strata/actions/workflows/ci.yml/badge.svg)](https://github.com/Tamanekokko/Haru-Strata/actions/workflows/ci.yml)
 [![Model: Haru-122B GGUF](https://img.shields.io/badge/%F0%9F%A4%97%20Model-Haru--122B--GGUF-yellow)](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF)
-![Platform: Linux + NVIDIA CUDA / AMD ROCm](https://img.shields.io/badge/Platform-Linux%20%2B%20CUDA%20%2F%20ROCm-76B900)
+![Platform: Linux + AMD ROCm/HIP & NVIDIA CUDA](https://img.shields.io/badge/Platform-Linux%20%2B%20AMD%20ROCm%20%2F%20CUDA-ED1C24)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [English](README.md) | 日本語
 
-上流 [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) に対するクリーンな **Haru 専用パッチセット** です。[`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) ([`Haru-122B-A10B-Preview-GGUF`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF)) のリアルタイム全二重音声対話を **PyTorch 不要の C++20/CUDA/HIP** で実行できます。
+[`kuraneko1/Haru-Strata`](https://github.com/kuraneko1/Haru-Strata) の **AMD ROCm/HIP（RDNA4 / `gfx1200`）移植＆ハードウェア最適化フォーク** です。[`higurashi-ai/Haru-122B-A10B-Preview-GGUF`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF)（`NVFP4`）を、コンシューマ向け AMD GPU 上で **PyTorch 不要（Zero-PyTorch）** のリアルタイム全二重日本語音声会話エンジンとして動かします（上流の NVIDIA CUDA `sm_70`–`sm_120` 互換も完全維持）。
+
+上流 [`Niko1221/Strata`](https://github.com/Niko1221/Strata)（`v0.2.19` / `c6f6427d9`）に対するクリーンなパッチセット（`patches/haru-strata.patch`）として構成しています。
 
 > [!NOTE]
-> - **動作環境**: **Linux + NVIDIA CUDA**（V100 `sm_70` 〜 Blackwell `sm_120`、1GPU・2GPU 対応）および **Linux + AMD ROCm/HIP**（Radeon RX 9060 XT 16GB × 2 RDNA4 `gfx1200`・ネイティブ P2P 実機検証済み、`NVFP4` 公式サポート）。Windows・macOS は非対応です。
-> - **非公式コミュニティパッチ**: 独立プロジェクトであり、`Niko1221`、`higurashi-ai`、Alibaba Cloud、Microsoft、Kyutai とは無関係です。詳細は [`LICENSE`](LICENSE)・[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) を参照してください。
+> - **動作環境**:
+>   - **Linux + AMD ROCm/HIP**（**Radeon RX 9060 XT 16GB × 2**, `gfx1200` RDNA4, P2P 有効 + Ryzen 5 7600 AVX-512 + 60 GiB DDR5 でライブ通話まで実機検証済み）
+>   - **Linux + NVIDIA CUDA**（V100 `sm_70` 〜 Blackwell `sm_120`, 1GPU・2GPU — 上流サポートを維持）
+> - **対応量子化**: 公式 `NVFP4` GGUF（`Haru-122B-A10B-Preview-GGUF`, 約 74 GiB）を再変換なしで直接読み込み。
+> - **非公式フォーク**: 独立したコミュニティフォークであり、`kuraneko1`、`Niko1221`、`higurashi-ai`、Alibaba Cloud、Microsoft、Kyutai とは無関係です。詳細は [`LICENSE`](LICENSE) を参照してください。
 
 **ドキュメント**
 - [詳細フラグ・オプション解説](docs/CLI_OPTIONS.ja.md) — WebUI / CLI / ビルド全フラグと構成別レシピ
-- [実機検証済み構成・ベンチマーク](docs/TESTED_CONFIGS.ja.md) — 1GPU / 2GPU 全 7 構成の実測データ（CUDA 12–32 GB・AMD ROCm 16+16 GB）
-- [トラブルシューティング＆会話チューニング](docs/TROUBLESHOOTING.ja.md) — CUDA/RAM エラー、Tailscale 音切れ、無言/CFG/温度調整
+- [実機検証済み構成・ベンチマーク](docs/TESTED_CONFIGS.ja.md) — 1GPU / 2GPU 全 7 構成の実測データ（AMD ROCm 16+16 GB・CUDA 12–32 GB）
+- [トラブルシューティング＆会話チューニング](docs/TROUBLESHOOTING.ja.md) — GPU/RAM エラー、Tailscale 音切れ、無言/CFG/温度調整
 - [手動ビルド・WebRTC ガイド](docs/HARU_STANDALONE.ja.md) — 手動 CMake ビルドと WebRTC 設定
 
 <p align="center">
-  <img src="docs/images/webui-home.png" alt="PyTorch 不要で動作する公式 Haru React WebUI（右上に詳細設定パネルを搭載）" width="860">
+  <img src="docs/images/webui-home.png" alt="PyTorch 不要で動作する公式 Haru React WebUI" width="860">
 </p>
 
-## 特徴（公式・コミュニティ実装との比較）
+---
 
-| 機能 | `vLLM-Omni` (`haru_vllm`) | `haru_llama`（公式） | `speech.cpp` | **`Haru-Strata`（本リポジトリ）** |
-| :--- | :--- | :--- | :--- | :--- |
-| **Zero PyTorch / ランタイム** | 非対応 | 非対応（音声・LM head は PyTorch） | 対応（ggml C++） | **Zero PyTorch（CLI/C ABI: 純 C++20/CUDA/HIP、WebUI: Python）** |
-| **ネイティブ GPU カーネル + CUDA/HIP Graph** | 対応 | LM のみ（`llama.cpp`） | 非対応（Vulkan / Metal / CPU） | **対応（CUDA `sm_70`..`sm_120` ＆ AMD ROCm/HIP RDNA4 `gfx1200`）** |
-| **公式 GGUF の直接読み込み（再変換不要）** | 非対応（HF safetensors） | 対応 | 非対応（80 GB 独自 GGUF） | **対応（`NVFP4` 公式サポート）** |
-| **単一 GPU ハイブリッド・ストリーミング Prefill** | 対象外（全層 GPU 前提） | 非対応（ホスト層は CPU prefill） | Vulkan ハイブリッド | **対応（ダブルバッファ H2D + GPU MoE）** |
-| **非 P2P デュアル GPU レイヤ分割** | TP は NVLink/P2P 必須 | 非対応（単一 GPU） | 非対応 | **対応（ホスト経由 `cudaMemcpyPeerAsync`）** |
-| **公式 React WebUI + WebRTC（Zero PyTorch）** | 対応 | 対応（PyTorch あり） | 内蔵 UI | **対応（Zero-PyTorch + `aiortc` WebRTC）** |
-| **Haru-122B NVFP4 最小メモリ目安** | 96 GB Blackwell GPU | 約 20 GB VRAM + 64 GB RAM | 合計 80 GB（VRAM+RAM） | **1GPU: 24–32 GB / 2GPU: 12+12 GB（`--dense-q8`併用）+ 64 GB RAM** |
+## 上流からの主な変更点（このフォークの追加機能）
 
-### 主なエンジン最適化
-- **単一 GPU ストリーミング Prefill（`--stream-prefill` / `STRATA_HARU_MAIN_STREAM_PF`）**: ホスト常駐の MoE 層を 16 エキスパート単位のダブルバッファ VRAM ステージング領域（約 170 MiB）へ転送しつつ、GPU の `native_expert_grouped` 実行とオーバーラップさせます。既定ではホスト層を常に RAM アリーナへ常駐させ（SSD 経由の direct-mmap ストリーミングは自動有効化しません）、`T >= 256` のプロンプトで自動有効化されます。空き RAM（`MemAvailable`）の余裕が 4 GiB 未満の場合は OOM 防止のため起動を拒否します（OOM／スワップ覚悟で強制起動する場合のみ `--allow-oom` を指定）。`on` / `=1` で `T >= 32` から強制有効、`off` / `=0` で無効化できます。
-- **声の Latent キャッシュ + プロンプトスナップショットキャッシュ**: キャラクターカード変更時も `VibeVoiceCodec` の参照音声エンコード結果をキャッシュして再利用（0 ms）し、KV + Gated DeltaNet 状態全体のスナップショットにより再開始を高速化します。
-- **オプションの INT8 KV キャッシュ**: `--kv int8`（または `STRATA_HARU_KV_Q8=1`）で、64 要素ごとに FP16 スケールを持つ対称 INT8 量子化により Attention KV キャッシュ VRAM を約半分（`--context 32768` で `768 MiB → 396 MiB`）に削減できます。わずかな量子化丸め誤差が入るため、精度最優先なら既定の `--kv fp16`、VRAM 節約や長コンテキスト優先なら `--kv int8` を選んでください。
-- **省 VRAM な非 LM モジュール（約 2.06 GiB VRAM）**: ネイティブ CUDA 実装の `VibeVoiceCodec`、`MeanFlowHead`、`AudioProjector`、およびストリーム制御トークン行を FP32 のまま高精度保持する行単位 INT8 `lm_head` により、GPU 常駐 MoE 層のための VRAM を最大限に確保します。
-- **低遅延 WebRTC + 公式 React WebUI**: 公式 `haru.webrtc`（`aiortc` 20 ms Opus + ジッタバッファ + PLC）および `local` ネットワークプロファイル（再生開始 133.3 ms / キャッチアップ 60 ms）を **`torch` の import ゼロ** でサポートします。
+上流の `kuraneko1/Haru-Strata` は NVIDIA CUDA 専用でした。本フォークでは CUDA ビルド互換を保ったまま、AMD ROCm/HIP への完全移植と RDNA4 + Zen 4 向けカーネル最適化を実装しています。
 
-### コンテキスト長と通話時間の目安
+### 1. AMD ROCm/HIP 移植＆マルチ GPU 安全対策
+- **HIP ビルド＆互換シム修正**: `__HIPCC__` 下で除外されていた `bf16_to_f16` / `f32_to_f16_clamped_kernel` / `dequant_or_cast_f16` を解放し、`engine/include/strata/hip_compat/` に不足していた cuBLAS/CUDA 定数を追加、`strata_haru_core` のインクルード可視性を修正。
+- **iGPU 自動除外＆アーキテクチャ誤認修正**: Ryzen 環境で列挙される非互換 iGPU（例: `gfx1036`, `integrated=1`）を `STRATA_HIP_ARCHS` フィルタで peer GPU 候補から自動除外。また RDNA4（`12.0`）を NVIDIA Blackwell（`sm_120`）と誤認する `sm_version()` 判定を修正。
+- **自動検出ビルド＆Zero-PyTorch ローダー**:
+  - `./scripts/apply_and_build.sh` が `HARU_BACKEND=hip|cuda`・`ROCM_PATH`・`HIP_ARCHS` を自動検出し、`CMAKE_BUILD_RPATH` を埋め込むことでディストロ同梱の古い ROCm との誤リンクを防止。
+  - `scripts/run_haru_webui.py` が HIP 共有ライブラリを判別し、`ctypes.CDLL` の**前**に ROCm `.so` を `RTLD_GLOBAL` でプリロード。`LD_LIBRARY_PATH` 未設定時でも `/usr/lib` のシステム版 ROCm と混在しません。
 
-Haru は **7.5 フレーム/秒**（`133.33 ms/フレーム`、24 kHz / 3,200 サンプル）で動作します。システムプロンプトと参照音声（通常 約 400〜600 フレーム分）も同じ `--context` 枠を消費します。
+### 2. RDNA4（`gfx1200`）＆ Zen 4 AVX-512 カーネル最適化
+すべての最適化は実機で A/B 実測およびパリティ検証（`max_diff=0` または出力一致）を行って採用しています。
 
-| `--context`（フレーム数） | 最大通話時間の目安 | Attention KV VRAM（`--kv fp16` / `--kv int8`） |
-| ---: | :--- | :--- |
-| `4096` | 約 9 分 | `96 MiB` / `49.5 MiB` |
-| `8192` | 約 18 分 | `192 MiB` / `99 MiB` |
-| `16384` | 約 36 分 | `384 MiB` / `198 MiB` |
-| **`32768`（既定）** | **約 72 分（約 1 時間 12 分）** | **`768 MiB` / `396 MiB`** |
-| `65536` | 約 145 分（約 2 時間 25 分） | `1,536 MiB` / `792 MiB` |
+| 対象カーネル／モジュール | 最適化内容 | 実測効果（RX 9060 XT × 2 + Ryzen 5 7600） |
+| :--- | :--- | :--- |
+| **`k_lm_head_i8_gemv`**（`audio_head.cu`） | 4 rows/block（スカラー LDS）→ **32 rows/block**（8 warps × 4 rows、`float4` LDS 共有＋128-bit 重みロード、FP32 活性維持で無劣化） | `post` レイテンシ **`12.63 ms → 4.97–5.20 ms`**（約 **2.4×**、VRAM 帯域天井 ~270 GB/s） |
+| **`k_vc_i8_gemm_f16` / `k_mf_i8_gemm_f16`**（`vibevoice_codec.cu`, `audio_head.cu`） | 4 rows/block → **16 rows/block**（8 warps × 2 rows、活性量子化を 1/4 化） | `enc` `3.84 → 3.47 ms`、`dec` `3.66 → 3.29 ms`（`max_diff = 0.0`） |
+| **`k_gemv_q8_0_f32_v4`**（`q36_engine.cu`） | Wave32 2-row/warp、4 Q8_0 ブロック並列、4B コアレスロード＋`float4` 活性再利用 | 3072×3072 dense GEMV **`161.0 → 241.8 GB/s`**（**1.50×**） |
+| **`iq_kernels.cu`**（`get_int_b2`, `get_int_from_table_16`） | 4B `__builtin_memcpy` 化＋`__builtin_amdgcn_perm` を `__HIPCC__` 全般へ拡張 | RDNA4 NVFP4 逆量子化のメモリ命令数を削減 |
+| **`nvfp4_avx512.cpp`**（`row_dot_quad_t1`, `codes64`） | `NT==1` 向け 4 行同時カーネル＋`_mm512_permutexvar_epi64`（`vpermq`）単一命令化 | CPU MoE **`50.8 → 61.0 GB/s`**（物理 6 コアで DDR5-5200 帯域天井に到達） |
 
-## クイックスタート
+---
 
-### 1. 上流 Strata にパッチを当ててビルド
+## RX 9060 XT 16GB × 2（`gfx1200`）実機ベンチマーク
+
+Haru のリアルタイム動作基準は **7.5 Hz**（`133.33 ms/frame`、`RTF < 1.0`）です。**AMD Radeon RX 9060 XT 16GB × 2**（`gfx1200`, PCIe Gen5 x16 P2P）+ **Ryzen 5 7600**（6C/12T AVX-512）+ **60 GiB DDR5** にて `Haru-122B-A10B-Preview-GGUF`（`NVFP4`, `--dense-q8 --kv int8 --lm-head-int8 --context 32768 --threads 6`）で実測した結果です。
+
+| 構成プロファイル | 層分割（GPU0 / GPU1 / RAM） | 定常レイテンシ | RTF | 内訳（`enc / lm / post / dec`） | 備考 |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| 移植直後（最適化前） | `4 / 12 / 32` | `70.25 ms/frame` | `0.527` | `3.84 / 50.11 / 12.63 / 3.66` | ROCm/HIP 移植ベースライン |
+| **WebUI・ライブ通話 推奨**（`--reserve-gib 0.5 --host-topk 8`） | **`4 / 12 / 32`** | **`62.46 ms/frame`**（CLI）<br>**`64.61 ms/frame`**（WS バースト） | **`0.468`**<br>**`0.485`** | `3.47 / 50.72 / 4.97 / 3.30` | **ライブ WS 音声通話 PASS**（11.2 秒リファレンス音声登録、初回 3.27 s／再接続 **24 ms**、GPU0 `14.9 GiB` / GPU1 `15.6 GiB` / RAM `45 GiB`） |
+| オフライン CLI・VRAM 詰め（`--reserve-gib 0.3 --host-topk 8`） | `5 / 12 / 31` | **`62.09 ms/frame`** | **`0.466`** | `3.47 / 50.15 / 5.17 / 3.30` | リファレンス音声なし CLI 専用（下記注意参照） |
+| オフライン CLI・高速（`--reserve-gib 0.3 --host-topk 6`） | `5 / 12 / 31` | **`56.71 ms/frame`** | **`0.425`** | `3.47 / 44.69 / 5.24 / 3.31` | ホスト層 top-6 で最速化 |
+
+> [!IMPORTANT]
+> **16 GB GPU で WebUI のライブ音声通話を行う場合は、必ず `--reserve-gib 0.5`（既定値）を使ってください。**
+> WebUI でリファレンス音声を登録すると `VibeVoiceCodec::encode_clip_host` が GPU 0 に約 176 MiB の動的ワークスペースを確保します。`--reserve-gib 0.3` では GPU 0 に 5 層目が載ってしまい、ワークスペース＋hipBLASLt モジュール読み込みで VRAM が枯渇して `hipModuleLoad failed / cublas status 6` で停止します。`--reserve-gib 0.5` なら GPU 0 に約 1.0 GiB の余白を残しつつ速度差も `0.37 ms/frame` のみで完全安定します。
+
+CUDA 6 構成を含む全 7 構成の詳細は [実機検証済み構成・ベンチマーク](docs/TESTED_CONFIGS.ja.md) を参照してください。
+
+---
+
+## クイックスタート（AMD ROCm/HIP・NVIDIA CUDA 両対応）
+
+### 1. クローン＆ビルド
 
 ```bash
-git clone https://github.com/kuraneko1/Haru-Strata.git
+git clone https://github.com/Tamanekokko/Haru-Strata.git
 cd Haru-Strata
+
+# AMD ROCm/HIP（gfx1200 等）または NVIDIA CUDA を自動検出してビルド
 ./scripts/apply_and_build.sh
 ```
 
-**GPU ツールチェーン要件（1GPU & 2GPU 対応）:**
-- **NVIDIA CUDA**:
-  - **V100 (`sm_70`)**: CUDA 12.1–12.9（**12.9 推奨**。CUDA 13 では Volta サポートが削除されています）。`CUDACXX=/usr/local/cuda-12.9/bin/nvcc ./scripts/apply_and_build.sh` でビルドしてください。
-  - **Turing〜Hopper (`sm_75`..`sm_90`)**: CUDA 12.1+ または CUDA 13.0+。
-  - **Blackwell (`sm_120`, RTX 5090 / RTX PRO 6000)**: **CUDA 13.0+**（Blackwell 向け `strata_pf_fp4` FP4 カーネルを有効化し、CUDA 12.8 の長プロンプト不安定性を避けるため強く推奨）。
-- **AMD ROCm/HIP**:
-  - **RDNA4 (`gfx1200`、例: Radeon RX 9060 XT 16GB × 2)**: ROCm 環境では `./scripts/apply_and_build.sh` が自動検出します（明示指定時は `HARU_BACKEND=hip ROCM_PATH=/opt/rocm HIP_ARCHS=gfx1200 ./scripts/apply_and_build.sh`）。非互換 iGPU（例: `gfx1036`）は自動除外されます。
-
-ビルドオプションの詳細は `./scripts/apply_and_build.sh --help`、手動ビルド手順は [手動ビルドガイド](docs/HARU_STANDALONE.ja.md) を参照してください。
-
-出力物:
-- `./Strata/build/strata-haru` — 単体動作する C++20/CUDA オフライン CLI・ベンチマークツール
-- `./Strata/build/libstrata_haru_standalone.so` — 公式 Haru React WebUI 向け C ABI 共有ライブラリ
-
-### 2. `Haru-122B-A10B-Preview-GGUF` の選択ダウンロード
-
-本リリースでの公式サポート対象は **`NVFP4` のみ** です（他の量子化形式は将来のリリースで追加される可能性があります）。約 246 GiB の全量 `git clone` は避け、`NVFP4` 関連ファイルのみ取得してください。
+バックエンドやツールチェーンを明示指定する場合：
 
 ```bash
-# 公式サポート NVFP4（約 74 GiB）
-hf download higurashi-ai/Haru-122B-A10B-Preview-GGUF \
-  --include "*.json" "*.safetensors" "NVFP4/*" \
-  --local-dir ./Haru-122B-A10B-Preview-GGUF
+# AMD ROCm/HIP（例: ユーザー導入 ROCm + RX 9060 XT gfx1200）
+HARU_BACKEND=hip ROCM_PATH=$HOME/rocm-10.1.0/install HIP_ARCHS=gfx1200 ./scripts/apply_and_build.sh
+
+# NVIDIA CUDA（例: V100 sm_70 は CUDA 12.1–12.9 必須、Blackwell sm_120 は CUDA 13.0+ 推奨）
+HARU_BACKEND=cuda CUDACXX=/usr/local/cuda-12.9/bin/nvcc CUDA_ARCHS=70 ./scripts/apply_and_build.sh
 ```
 
-### 3. 公式 `higurashi-ai/Haru` React WebUI（Zero PyTorch）
+生成物：
+- オフライン CLI: `Strata/build/strata-haru`
+- Zero-PyTorch C ABI 共有ライブラリ: `Strata/build/libstrata_haru_standalone.so`
+
+### 2. 公式モデルのダウンロード（`NVFP4`, 約 74 GiB）
+
+[`higurashi-ai/Haru-122B-A10B-Preview-GGUF`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF) から以下の `NVFP4` ファイル群を `./Haru-122B-A10B-Preview-GGUF` 等に配置します：
+- `NVFP4/Haru-122B-A10B-Preview-NVFP4-00001-of-00002.gguf`
+- `NVFP4/Haru-122B-A10B-Preview-NVFP4-00002-of-00002.gguf`
+- `NVFP4/Haru-122B-A10B-Preview-NVFP4-audio.safetensors`
+
+### 3. オフライン CLI 動作確認
 
 ```bash
-git clone --branch haru-speech-v0.2.0 https://github.com/higurashi-ai/Haru.git ./Haru
-pip install "aiohttp>=3.10,<4" numpy "sphn>=0.2,<0.3" soundfile scipy
-
-# 単一 24–32 GB GPU（V100 32GB / RTX 4090 / RTX 5090）+ 64 GB 以上 RAM
-python3 scripts/run_haru_webui.py \
+./Strata/build/strata-haru \
   --model-dir ./Haru-122B-A10B-Preview-GGUF \
-  --haru-pkg ./Haru/haru \
-  --lib ./Strata/build/libstrata_haru_standalone.so \
-  --quant NVFP4 --device 0 --peer -1 \
-  --lm-head-int8 --network-profile local --webrtc off \
-  --host 127.0.0.1 --port 8998
-
-# デュアル GPU（2x RTX 3090 / 4090 / 5090 / V100 — PCIe P2P の有無を問わず動作）
-python3 scripts/run_haru_webui.py \
-  --model-dir ./Haru-122B-A10B-Preview-GGUF \
-  --haru-pkg ./Haru/haru \
-  --lib ./Strata/build/libstrata_haru_standalone.so \
-  --quant NVFP4 --device 0 --peer 1 \
-  --lm-head-int8 --network-profile local --webrtc off \
-  --host 127.0.0.1 --port 8998
-
-# 大容量 VRAM 単一 GPU（RTX PRO 6000 96GB / H100 / H200 — 全 48 層を単一 CUDA Graph で実行）
-python3 scripts/run_haru_webui.py \
-  --model-dir ./Haru-122B-A10B-Preview-GGUF \
-  --haru-pkg ./Haru/haru \
-  --lib ./Strata/build/libstrata_haru_standalone.so \
-  --quant NVFP4 --device 0 --peer -1 \
-  --lm-head-int8 --network-profile local --webrtc off \
-  --host 127.0.0.1 --port 8998
+  --quant NVFP4 \
+  --device 0 --peer 1 \
+  --dense-q8 --kv int8 --lm-head-int8 \
+  --reserve-gib 0.5 --threads 6 --context 32768 \
+  --system-prompt "あなたは親しみやすい日本語の音声アシスタントです。短く元気に挨拶してください。" \
+  --speak-first --frames 45 \
+  --out-wav /tmp/haru_test.wav
 ```
 
-CPU スレッド数は既定で自動選択されます（物理コア数 − 1。4 コア CPU では WebSocket / Opus 処理用に 1 コア空けるため `--threads 3` の明示指定を推奨します）。`--kv int8` を付けると KV キャッシュ VRAM を約半分に抑えられます。全オプションと既定値は `python3 scripts/run_haru_webui.py --help` で確認できます。
+### 4. 公式 React WebUI の起動（Zero PyTorch）
 
-> **Tailscale / リモート / スマホ経由で接続する場合**: 音切れやバッファ欠落を防ぐため、`--network-profile local` ではなく **`--network-profile internet`**（既定値・267 ms バッファ）で起動してください。4 コア CPU では `--threads 3` も併せて指定すると安定します。接続プロファイル（`internet` / `local`）は WebUI 右上の **⚙ 詳細設定** からも切り替えられます。
+公式 [`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) からフロントエンドを取得し、軽量な Python 依存のみ導入します（`torch` 不要）：
 
-ブラウザで `http://localhost:8998/` を開き、マイクを許可して参照音声をアップロードまたは録音してください。右上の **⚙ 詳細設定**（**⚙ Advanced settings**）から、次回会話以降のサンプリング設定・話し始めやすさ（`eop_bias`）・接続プロファイルを変更できます。WebRTC を有効にする手順は [手動ビルド・WebRTC ガイド](docs/HARU_STANDALONE.ja.md) を参照してください。
+```bash
+git clone --depth 1 https://github.com/higurashi-ai/Haru.git ./Haru
+python3 -m venv .venv-webui
+.venv-webui/bin/pip install "aiohttp>=3.10,<4" "numpy>=1.26" "sphn>=0.2,<0.3" "soundfile>=0.13" "scipy>=1.13"
 
-- **参照音声について**: 本リポジトリには参照音声ファイルは同梱していません。ノイズや BGM の少ない **3〜180 秒** の単一話者音声をアップロードまたは録音してください（24 kHz モノラルへ自動変換・無音トリムされます）。同じ声のままキャラ設定だけ変えた場合はキャッシュを再利用するため再エンコード時間 0 ms です。
-- **CFG scale（`guidance_scale`）について**: WebUI から再起動なしで調整できます（範囲 `1.0`〜`2.0`、既定 `1.5`）。上げるほど発音が明瞭になり参照音声への忠実度が増し、下げるほど柔らかく自然な抑揚になります。
+# AMD 2GPU 16 GB + 16 GB（例: RX 9060 XT × 2）+ 60 GB DDR5
+.venv-webui/bin/python scripts/run_haru_webui.py \
+  --model-dir ./Haru-122B-A10B-Preview-GGUF \
+  --haru-pkg ./Haru/haru \
+  --device 0 --peer 1 \
+  --dense-q8 --kv int8 --lm-head-int8 \
+  --reserve-gib 0.5 --threads 6 \
+  --network-profile local --webrtc off \
+  --host 0.0.0.0 --port 8998
+```
 
-Python を使わずにオフライン WAV ベンチマークを実行する場合は、`./Strata/build/strata-haru --model-dir ./Haru-122B-A10B-Preview-GGUF --quant NVFP4 --device 0 --peer -1 --lm-head-int8 --out-wav out.wav` を実行します（全オプションは `./Strata/build/strata-haru --help`）。
+ブラウザで `http://<ホスト>:8998` を開いて通話できます（マイク権限用の Tailscale HTTPS 設定などは [詳細フラグ・オプション解説](docs/CLI_OPTIONS.ja.md) および [トラブルシューティング＆会話チューニング](docs/TROUBLESHOOTING.ja.md) を参照してください）。
 
-## ドキュメント・参考資料
+---
 
-- **[詳細フラグ・環境変数リファレンス](docs/CLI_OPTIONS.ja.md)** — WebUI / CLI / ビルドスクリプトの全フラグ（`--kv`、`--dense-q8`、`--max-vram`、`--peer-max-vram`、`--gpu-layers`、`--allow-oom`、`--network-profile` 等）の詳細解説と、12GB×2・Tailscale 向けなどの構成別レシピ。
-- **[実機検証済み構成・ベンチマーク一覧](docs/TESTED_CONFIGS.ja.md)** — PCIe Gen3 x8/x8（PHB）環境での 1GPU（32GB / 24GB）・2GPU（32+32GB / 24+24GB / 24+16GB / 12+12GB）全 6 構成の実測データと会話ログ結果。
-- **[トラブルシューティング＆会話チューニング](docs/TROUBLESHOOTING.ja.md)** — CUDA/RAM/OOM 対処、Tailscale 音切れ対策、無言時の CFG / 温度 / 相づち / `eop_bias` 調整、録画負荷軽減。
-- **[手動ビルド・WebRTC ガイド](docs/HARU_STANDALONE.ja.md)** — 手動 CMake 手順、WebRTC 追加設定、CUDA スモークテスト。
-- **[リポジトリ運用・ドキュメント同期ルール（英語）](AGENTS.md)** — EN↔JA 同期・CI チェック・パッチ保守の厳格なルール。
+## 主なエンジン機能（上流継承＋拡張）
 
-## 利用上の注意・ライセンス
+- **Zero PyTorch ランタイム**: 純 C++20 + HIP/CUDA 実装（`VibeVoiceCodec`・`MeanFlowHead`・`AudioProjector`・`TextIOHead` は計 約 2.06 GiB VRAM、MoE LM は Strata Qwen3.6 エンジンで実行）。
+- **声の Latent キャッシュ＋プロンプトスナップショットキャッシュ**: 同一参照音声の再利用時はエンコード 0 ms、同一キャラカード＋音声での再接続時は KV と Gated DeltaNet 状態を約 24 ms で復元。
+- **INT8 KV キャッシュ＆Q8 Dense 重み**: `--kv int8` で 32K コンテキストの KV キャッシュを 1.5 GiB → 396 MiB へ圧縮、`--dense-q8` で Dense 重み VRAM を半減（8.51 → 4.52 GiB）。
+- **柔軟なコンテキスト長**: 既定 `--context 32768`（最大約 72 分通話・INT8 KV 396 MiB）のほか、`4096`（約 9 分）〜`65536`（約 145 分）まで指定可能。
 
-- **音声クローンについて**: `--ref-wav` や WebUI の参照音声アップロードでは、ご自身の声、または明確な許諾を得た音声のみを使用してください。
-- **ライセンス**: 本リポジトリは **MIT License**（[`LICENSE`](LICENSE)）で提供されます。上流 Strata（MIT）、Haru / Qwen3.5（Apache-2.0）、VibeVoice（MIT）、およびフロントエンド資産（MIT / BSD-3-Clause）はそれぞれのライセンスに従います。詳細は [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) を参照してください。
+---
+
+## リポジトリ構成
+
+- `patches/haru-strata.patch` — 上流 `Niko1221/Strata`（`c6f6427d9`）に対する Haru エンジン本体・AMD ROCm/HIP 移植・RDNA4 / Zen 4 最適化パッチ。
+- `scripts/apply_and_build.sh` — クローン・パッチ適用・HIP/CUDA 自動検出ビルドスクリプト。
+- `scripts/run_haru_webui.py` — 公式 Haru React WebUI を `libstrata_haru_standalone.so` の C ABI へ接続する Zero-PyTorch ランチャー。
+- `scripts/haru_sampling_ui.py` — WebUI の `⚙ 詳細設定` サンプリングパネル拡張。
+- `docs/` — 日英同期の CLI フラグ解説・実機検証ベンチマーク・トラブルシューティング・手動ビルド／WebRTC ガイド。
+
+## クレジット＆ライセンス
+
+- フォーク元: [`kuraneko1/Haru-Strata`](https://github.com/kuraneko1/Haru-Strata)
+- 上流推論エンジン: [`Niko1221/Strata`](https://github.com/Niko1221/Strata)
+- 公式 Haru モデル＆WebUI: [`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) / [`Haru-122B-A10B-Preview-GGUF`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF)
+- ライセンス: [MIT License](LICENSE)

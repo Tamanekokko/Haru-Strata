@@ -190,6 +190,7 @@ if [[ "${BACKEND}" == "hip" ]]; then
         -DCMAKE_PREFIX_PATH="${ROCM_ROOT}" \
         -DCMAKE_HIP_PLATFORM=amd \
         -DCMAKE_HIP_COMPILER="${ROCM_ROOT}/lib/llvm/bin/clang++" \
+        -DCMAKE_BUILD_RPATH="${ROCM_ROOT}/lib" \
         -DCMAKE_HIP_FLAGS="--rocm-path=${ROCM_ROOT} -isystem ${ROCM_ROOT}/include"
 
     echo "[4/4] Building strata-haru and strata_haru_standalone (-j${JOBS}) ..."

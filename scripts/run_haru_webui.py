@@ -108,13 +108,26 @@ logger = logging.getLogger("haru.oss_webui")
 FRAME_SAMPLES = 3200
 
 
+def _is_hip_library(path: str) -> bool:
+    """Return True when the shared library links against AMD HIP (libamdhip64)."""
+    try:
+        with open(path, "rb") as f:
+            return b"libamdhip64" in f.read(4 * 1024 * 1024)
+    except OSError:
+        return False
+
+
 def _preload_rocm_libs() -> None:
-    """Preload ROCm/HIP shared libraries if not already on LD_LIBRARY_PATH."""
+    """Preload ROCm/HIP shared libraries from a single install before dlopen to avoid distro/user-ROCm mixing."""
     candidates = []
     for env_key in ("ROCM_PATH", "HIP_PATH"):
         v = os.environ.get(env_key)
         if v:
             candidates.append(Path(v) / "lib")
+    ld_path = os.environ.get("LD_LIBRARY_PATH", "")
+    for entry in ld_path.split(":"):
+        if entry:
+            candidates.append(Path(entry))
     home = Path.home()
     for p in sorted(home.glob("rocm-*/install/lib"), reverse=True):
         candidates.append(p)
@@ -122,7 +135,14 @@ def _preload_rocm_libs() -> None:
     for lib_dir in candidates:
         if not (lib_dir / "libamdhip64.so").is_file():
             continue
-        for soname in ("libamdhip64.so", "librocblas.so", "libhipblaslt.so", "libhipblas.so"):
+        for soname in (
+            "libhsa-runtime64.so",
+            "libamd_comgr.so",
+            "libamdhip64.so",
+            "librocblas.so",
+            "libhipblaslt.so",
+            "libhipblas.so",
+        ):
             so = lib_dir / soname
             if so.is_file():
                 try:
@@ -134,6 +154,8 @@ def _preload_rocm_libs() -> None:
 
 class _StandaloneLib:
     def __init__(self, path: str):
+        if _is_hip_library(path):
+            _preload_rocm_libs()
         try:
             lib = ctypes.CDLL(path)
         except OSError:
