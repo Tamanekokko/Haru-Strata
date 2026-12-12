@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout Haru-Strata
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Repository hygiene checks
         run: |
@@ -390,7 +390,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout Haru-Strata
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Fetch upstream Strata and apply patch
         run: |
@@ -419,7 +419,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout Haru-Strata
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install CUDA 12.9 Toolkit (nvcc + cudart + cublas)
         run: |
