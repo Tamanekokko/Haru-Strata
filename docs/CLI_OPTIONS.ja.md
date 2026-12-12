@@ -23,15 +23,15 @@
 
 | オプション | 既定値 | 対応環境変数 | 説明 |
 | :--- | :--- | :--- | :--- |
-| `--device N` | `0`（CLI は `-1`） | `STRATA_HARU_DEVICE` | メイン CUDA GPU 番号（`-1` で最も空き VRAM の多い GPU を自動選択）。音声モジュール、LM 密行列、KV/GDN キャッシュ、および先頭の MoE 層を配置。 |
-| `--peer N` | `-1`（CLI は `-2`） | `STRATA_HARU_PEER_DEVICE` | サブ CUDA GPU 番号（2GPU 層分割用）。`-1` で単一 GPU、`-2` で 2 枚目を自動選択（P2P 優先・非 P2P 環境ではホスト経由 `cudaMemcpyPeerAsync` へ自動フォールバック）、`>=0` で明示指定。 |
-| `--threads N` | `0`（自動） | `STRATA_HARU_THREADS` | ホスト常駐 MoE 層の CPU ワーカースレッド数。`0` は物理コア数 − 1 を自動選択。4 コア CPU では WebSocket/Opus I/O 用に 1 コア空けるため `--threads 3` の明示指定を推奨。 |
+| `--device N` | `0`（CLI は `-1`） | — | メイン CUDA GPU 番号（`-1` で最も空き VRAM の多い GPU を自動選択）。音声モジュール、LM 密行列、KV/GDN キャッシュ、および先頭の MoE 層を配置。 |
+| `--peer N` | `-1`（CLI は `-2`） | — | サブ CUDA GPU 番号（2GPU 層分割用）。`-1` で単一 GPU、`-2` で 2 枚目を自動選択（P2P 優先・非 P2P 環境ではホスト経由 `cudaMemcpyPeerAsync` へ自動フォールバック）、`>=0` で明示指定。 |
+| `--threads N` | `0`（自動） | — | ホスト常駐 MoE 層の CPU ワーカースレッド数。`0` は物理コア数 − 1 を自動選択。4 コア CPU では WebSocket/Opus I/O 用に 1 コア空けるため `--threads 3` の明示指定を推奨。 |
 | `--context N` | `32768` | — | コンテキスト長（フレーム数、**7.5 Hz = 133.33 ms/frame**）。`32768` で **約 72 分**（FP16 KV `768 MiB` / INT8 KV `396 MiB`）。最小 `64`。 |
 | `--kv {fp16,int8}` | `fp16` | `STRATA_HARU_KV_Q8` | Attention KV キャッシュ形式。`int8` は 64 要素ごとに FP16 スケールを持つ対称 INT8 量子化で KV VRAM を約半分に削減（わずかな丸め誤差が入る）。 |
 | `--dense-q8 [off\|all\|safe\|shexp]` | `off` | `STRATA_Q36_DENSE_Q8` | LM の密行列をロード時に Q8_0 量子化（`--dense-q8` 単独指定で `all`）。**約 4.0 GiB の VRAM を節約**（`8.51 → 4.52 GiB`）し、**12 GB メイン GPU（例: 12GB × 2）での起動に必須**。24 GB カードでも +3 層多く GPU に載りホスト RAM を約 3.8 GiB 削減可能。 |
 | `--lm-head-int8` / `--no-lm-head-int8` | ON（WebUI） / OFF（CLI） | — | 行単位 INT8 `lm_head`（制御トークン行は FP32 で高精度維持）。**約 0.71 GiB VRAM 節約**。12〜32 GB GPU では ON 推奨。 |
-| `--host-topk N` | `0`（全 8 個） | `STRATA_HOST_TOPK` | ホスト常駐 MoE 層のアクティブエキスパート数（`1..8`、`0` = 8 個）。Prefill と末尾 4 層は常に `K=8` を維持。`6` にするとホストメモリ帯域消費を約 22.5% 削減。 |
-| `--reserve-gib G` | `0.5` | `STRATA_HARU_RESERVE_GIB` | ランタイム用ワークスペースとしてメイン／サブ GPU に残す空き VRAM（GiB）。 |
+| `--host-topk N` | `0`（WebUI） / `8`（CLI） | `STRATA_HOST_TOPK` | ホスト常駐 MoE 層のアクティブエキスパート数（WebUI は `0..8` で `0` = 全 8 個、`strata-haru` CLI は `1..8`）。Prefill と末尾 4 層は常に `K=8` を維持。`6` にするとホストメモリ帯域消費を約 22.5% 削減。 |
+| `--reserve-gib G` | `0.5` | — | ランタイム用ワークスペースとしてメイン／サブ GPU に残す空き VRAM（GiB）。 |
 | `--max-vram G` | 自動（空き全量） | `STRATA_HARU_MAX_VRAM_GIB` | メイン GPU で使用する合計 VRAM の上限（GiB）。他アプリとの GPU 共有や VRAM 上限テストに便利。 |
 | `--peer-max-vram G` | 自動（空き全量） | `STRATA_HARU_PEER_MAX_VRAM_GIB` | サブ GPU で使用する合計 VRAM の上限（GiB）。 |
 | `--gpu-layers N` | 自動 | `STRATA_HARU_GPU_LAYERS` | GPU 側（合計）に載せる MoE 層数の上限。残りはホスト RAM アリーナに配置。 |
@@ -70,7 +70,7 @@
 **ホーム画面の右上**に表示されます（会話画面に入ると自動で非表示になります）。設定値はブラウザ単位の `HttpOnly` / `SameSite=Lax` Cookie に保存されます。
 
 - **Temperature / Top-k / Top-p / Seed / 話し始めやすさ（`eop_bias`）** — 次に開始する会話から反映。
-- **接続プロファイル（`internet` / `local` / サーバ起動時設定）** — サーバを再起動せずブラウザ側バッファを切替（保存後ページ再読み込みで反映）。
+- **接続プロファイル（`internet` / `local` / サーバ起動時設定）** — サーバを再起動せずブラウザ側の WebSocket 再生バッファ（`playout_start_ms` / `catchup_target_ms` / `mic_frames_per_page`）を切替（保存後ページ再読み込みで反映。WebRTC のサーバ側ジッタバッファは起動時の `--network-profile` を維持）。
 - **会話の録画・録音（`音声＋動画` / `音声のみ` / `オフ`）** — 長時間会話でのブラウザ CPU/RAM 負荷を抑えたいときに切替（ホーム画面の参照音声録音には影響しません）。
 - **CFG scale（`guidance_scale`、`1.0`〜`2.0`、既定 `1.5`）** — ホーム画面本体から再起動なしで調整可能。
 

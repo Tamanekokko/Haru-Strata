@@ -23,15 +23,15 @@ Every command also supports `--help` (`-h`) directly from the terminal without r
 
 | Flag | Default | Env | Description |
 | :--- | :--- | :--- | :--- |
-| `--device N` | `0` (`-1` in `strata-haru`) | `STRATA_HARU_DEVICE` | Primary CUDA GPU index (`-1` selects the GPU with the most free VRAM). Holds Non-LM modules, LM dense weights, KV/GDN cache, and the first MoE layers. |
-| `--peer N` | `-1` (`-2` in `strata-haru`) | `STRATA_HARU_PEER_DEVICE` | Peer CUDA GPU index for layer-split 2GPU: `-1` single GPU, `-2` auto-select second GPU (P2P preferred, automatic host-staged `cudaMemcpyPeerAsync` fallback when P2P is unavailable), `>=0` explicit peer GPU. |
-| `--threads N` | `0` (auto) | `STRATA_HARU_THREADS` | CPU worker threads for host-resident MoE layers. `0` auto-selects physical cores − 1. On 4-core CPUs, explicitly passing `--threads 3` keeps 1 core free for WebSocket/Opus I/O. |
+| `--device N` | `0` (`-1` in `strata-haru`) | — | Primary CUDA GPU index (`-1` selects the GPU with the most free VRAM). Holds Non-LM modules, LM dense weights, KV/GDN cache, and the first MoE layers. |
+| `--peer N` | `-1` (`-2` in `strata-haru`) | — | Peer CUDA GPU index for layer-split 2GPU: `-1` single GPU, `-2` auto-select second GPU (P2P preferred, automatic host-staged `cudaMemcpyPeerAsync` fallback when P2P is unavailable), `>=0` explicit peer GPU. |
+| `--threads N` | `0` (auto) | — | CPU worker threads for host-resident MoE layers. `0` auto-selects physical cores − 1. On 4-core CPUs, explicitly passing `--threads 3` keeps 1 core free for WebSocket/Opus I/O. |
 | `--context N` | `32768` | — | Context capacity in frames at **7.5 Hz** (`133.33 ms/frame`). `32768` ≈ **72 min** (`768 MiB` FP16 KV / `396 MiB` INT8 KV). Minimum `64`. |
 | `--kv {fp16,int8}` | `fp16` | `STRATA_HARU_KV_Q8` | Attention KV cache format. `int8` uses per-64-element FP16-scaled symmetric INT8 blocks to roughly halve KV VRAM with minor quantization rounding error. |
 | `--dense-q8 [off\|all\|safe\|shexp]` | `off` | `STRATA_Q36_DENSE_Q8` | Quantize LM dense matrices to Q8_0 on load (`--dense-q8` alone = `all`). Saves **~4.0 GiB VRAM** (`8.51 → 4.52 GiB`) — **required for 12 GB primary GPUs** (e.g. 2× 12 GB) and frees +3 GPU MoE layers on 24 GB cards (reducing host RAM by ~3.8 GiB). |
 | `--lm-head-int8` / `--no-lm-head-int8` | on (WebUI) / off (CLI) | — | Per-row INT8 `lm_head` with exact FP32 stream-control token rows. Saves **~0.71 GiB VRAM**. Recommended ON for 12–32 GB GPUs. |
-| `--host-topk N` | `0` (full top-8) | `STRATA_HOST_TOPK` | Active experts per token on host-only MoE layers (`1..8`; `0` = full `8`). Prefill and the last 4 layers always keep `K=8`. Setting `6` cuts host memory bandwidth by ~22.5% on slower CPUs. |
-| `--reserve-gib G` | `0.5` | `STRATA_HARU_RESERVE_GIB` | VRAM kept free on the primary (and peer) GPU for runtime workspaces/staging buffers. |
+| `--host-topk N` | `0` (WebUI) / `8` (CLI) | `STRATA_HOST_TOPK` | Active experts per token on host-only MoE layers (`0..8` in WebUI where `0` = full `8`; `1..8` in `strata-haru`). Prefill and the last 4 layers always keep `K=8`. Setting `6` cuts host memory bandwidth by ~22.5% on slower CPUs. |
+| `--reserve-gib G` | `0.5` | — | VRAM kept free on the primary (and peer) GPU for runtime workspaces/staging buffers. |
 | `--max-vram G` | auto (full free) | `STRATA_HARU_MAX_VRAM_GIB` | Cap total VRAM used on the primary GPU in GiB. Useful when sharing a GPU with other workloads or reproducing smaller-VRAM cards. |
 | `--peer-max-vram G` | auto (full free) | `STRATA_HARU_PEER_MAX_VRAM_GIB` | Cap total VRAM used on the peer GPU in GiB. |
 | `--gpu-layers N` | auto | `STRATA_HARU_GPU_LAYERS` | Cap the total number of MoE layers placed across GPU(s); remaining layers stay in the host RAM arena. |
@@ -70,7 +70,7 @@ Every command also supports `--help` (`-h`) directly from the terminal without r
 Visible in the **top-right corner of the Home screen** (automatically hidden once a conversation starts). Stored per browser in an `HttpOnly`, `SameSite=Lax` cookie:
 
 - **Temperature / Top-k / Top-p / Seed / Speech onset bias (`eop_bias`)** — applied to the next conversation started in that browser.
-- **Network profile (`internet` / `local` / server default)** — overrides browser playout buffering without restarting the server (reload page to apply).
+- **Network profile (`internet` / `local` / server default)** — overrides browser-side WebSocket playout buffering (`playout_start_ms`, `catchup_target_ms`, `mic_frames_per_page`) without restarting the server (reload page to apply; server-side WebRTC jitter buffers continue to use the startup `--network-profile`).
 - **Conversation recording (`Audio + Video` / `Audio only` / `Off`)** — controls client-side browser recording overhead during long conversations without affecting Home-screen reference voice recording.
 - **CFG scale (`guidance_scale`, `1.0–2.0`, default `1.5`)** — directly on the main WebUI setup screen (no restart needed).
 

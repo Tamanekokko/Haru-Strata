@@ -55,10 +55,7 @@ Haru は **7.5 フレーム/秒**（`133.33 ms/フレーム`、24 kHz / 3,200 �
 
 ## クイックスタート
 
-### 1. ビルド済みバイナリを取得、またはソースからビルド
-
-- **ビルド済み Linux x86_64 CUDA バイナリ**: **[GitHub Releases](https://github.com/kuraneko1/Haru-Strata/releases)** から GPU 世代別アーカイブ（`sm_70` V100 / `sm_75`〜`sm_86` / `sm_89`〜`sm_90` / `sm_120` Blackwell）をダウンロードして展開するだけで使えます（同梱の `scripts/run_haru_webui.py` が `./lib/libstrata_haru_standalone.so` を自動検出します）。
-- **ソースからビルドする場合**:
+### 1. 上流 Strata にパッチを当ててビルド
 
 ```bash
 git clone https://github.com/kuraneko1/Haru-Strata.git
@@ -126,7 +123,7 @@ CPU スレッド数は既定で自動選択されます（物理コア数 − 1�
 
 > **Tailscale / リモート / スマホ経由で接続する場合**: 音切れやバッファ欠落を防ぐため、`--network-profile local` ではなく **`--network-profile internet`**（既定値・267 ms バッファ）で起動してください。4 コア CPU では `--threads 3` も併せて指定すると安定します。接続プロファイル（`internet` / `local`）は WebUI 右上の **⚙ 詳細設定** からも切り替えられます。
 
-ブラウザで `http://localhost:8998/` を開き、マイクを許可して参照音声をアップロードまたは録音してください。右上の **⚙ 詳細設定**（**⚙ Advanced settings**）から、次回会話以降のサンプリング設定・話し始めやすさ（`eop_bias`）・接続プロファイルを変更できます。WebRTC を有効にする手順は [WebUI / WebRTC ガイド](docs/HARU_STANDALONE.md#official-haru-react-webui-zero-pytorch) を参照してください。
+ブラウザで `http://localhost:8998/` を開き、マイクを許可して参照音声をアップロードまたは録音してください。右上の **⚙ 詳細設定**（**⚙ Advanced settings**）から、次回会話以降のサンプリング設定・話し始めやすさ（`eop_bias`）・接続プロファイルを変更できます。WebRTC を有効にする手順は [手動ビルド・WebRTC ガイド](docs/HARU_STANDALONE.ja.md) を参照してください。
 
 - **参照音声について**: 本リポジトリには参照音声ファイルは同梱していません。ノイズや BGM の少ない **3〜180 秒** の単一話者音声をアップロードまたは録音してください（24 kHz モノラルへ自動変換・無音トリムされます）。同じ声のままキャラ設定だけ変えた場合はキャッシュを再利用するため再エンコード時間 0 ms です。
 - **CFG scale（`guidance_scale`）について**: WebUI から再起動なしで調整できます（範囲 `1.0`〜`2.0`、既定 `1.5`）。上げるほど発音が明瞭になり参照音声への忠実度が増し、下げるほど柔らかく自然な抑揚になります。

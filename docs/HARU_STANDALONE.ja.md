@@ -84,6 +84,26 @@ WebRTC を使う場合は追加で `pip install aiortc==1.15.0 "av>=14"` を導�
 
 全フラグと環境変数の詳細な解説は **[詳細フラグ解説（`docs/CLI_OPTIONS.ja.md`）](CLI_OPTIONS.ja.md)**、および `python3 scripts/run_haru_webui.py --help` / `./Strata/build/strata-haru --help` を参照してください。
 
+| オプション / 環境変数 | 既定値（`strata-haru` / `run_haru_webui.py`） | 説明 |
+| :--- | :--- | :--- |
+| `--quant NAME` | `NVFP4` | `--model-dir` 配下の量子化ディレクトリ（本リリースは `NVFP4` のみ公式サポート） |
+| `--device N` | `-1`（自動） / `0` | メイン CUDA GPU 番号 |
+| `--peer N` | `-2`（2GPU 自動） / `-1`（単一 GPU） | サブ CUDA GPU 番号（`-2` は P2P 優先＋非 P2P 自動フォールバック、`-1` で無効、`>=0` で明示指定） |
+| `--threads N` | `0`（自動） | ホスト常駐 MoE 層の CPU スレッド数（`0` = 物理コア数 − 1。4 コア CPU では `3` を推奨） |
+| `--context N` | `32768` | 最大コンテキスト長（フレーム数、7.5 Hz） |
+| `--kv fp16\|int8` / `STRATA_HARU_KV_Q8=1` | `fp16` | Attention KV キャッシュ形式（`int8` で約半分に削減） |
+| `--dense-q8 [off\|all\|safe\|shexp]` / `STRATA_Q36_DENSE_Q8` | `off` | LM 密行列の Q8_0 量子化（約 4.0 GiB VRAM 節約。12 GB メイン GPU に必須） |
+| `--lm-head-int8` | OFF / ON（`--no-lm-head-int8` で無効化） | 行単位 INT8 `lm_head`（制御トークン行は FP32、約 0.71 GiB VRAM 節約） |
+| `--host-mmap off\|on` / `STRATA_HOST_MMAP=0/1` | `off`（RAM アリーナ） | 既定で常に RAM アリーナ強制（SSD direct-mmap は自動有効化せず、空き 4 GiB 未満なら起動拒否） |
+| `--allow-oom` / `STRATA_ALLOW_OOM=1` | OFF | **危険**: 4 GiB RAM 余剰チェックを無視して強制起動（OOM/スワップのリスクあり） |
+| `--stream-prefill auto\|on\|off` / `STRATA_HARU_MAIN_STREAM_PF=0/1` | `auto` | 単一 GPU ストリーミング prefill（`auto`: RAM アリーナかつ `T >= 256`） |
+| `--max-vram G` / `STRATA_HARU_MAX_VRAM_GIB=G` | 自動 | メイン GPU の合計 VRAM 上限（GiB） |
+| `--peer-max-vram G` / `STRATA_HARU_PEER_MAX_VRAM_GIB=G` | 自動 | サブ GPU の合計 VRAM 上限（GiB） |
+| `--gpu-layers N` / `STRATA_HARU_GPU_LAYERS=N` | 自動 | GPU 側（合計）に載せる MoE 層数の上限 |
+| `--temperature` / `--top-k` / `--top-p` / `--seed` / `--eop-bias` | `0.7` / `25` / `1.0` / ランダム / `0` | テキストサンプリングおよび話し始めやすさ（`-5..5`）の既定値 |
+| `--webrtc` | N/A / `auto` | WebRTC モード（`on`: LAN/localhost、`auto`: TURN 時、`off`: WebSocket 専用） |
+| `HARU_NO_PROMPT_CACHE=1` | `0` | プロンプト KV/GDN スナップショットキャッシュを無効化 |
+
 ## CUDA スモークテスト
 
 モデルファイルなしで Attention・スナップショット（オプションの INT8 KV キャッシュ含む）の CUDA 経路を検証できます。

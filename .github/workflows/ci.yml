@@ -308,6 +308,66 @@ jobs:
           print("ALL PYTHON & WEBUI TESTS PASSED")
           PY
 
+      - name: Headless Chrome DOM smoke test (prevent MutationObserver freeze)
+        run: |
+          python3 - <<'PY'
+          import asyncio, dataclasses, shutil, subprocess, sys, tempfile
+          from pathlib import Path
+          from aiohttp import web
+          from aiohttp.test_utils import TestClient, TestServer
+
+          chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+          if not chrome:
+              print("No headless Chrome found; skipping DOM smoke test")
+              sys.exit(0)
+
+          sys.path.insert(0, "scripts")
+          import haru_sampling_ui as ui
+
+          @dataclasses.dataclass
+          class DummySettings:
+              temperature: float = 0.7
+              top_k: int = 25
+              top_p: float = 1.0
+              seed: int | None = None
+
+          class DummyServer:
+              def __init__(self, static_dir):
+                  self.static_dir = static_dir
+                  self.sessions = {}
+              async def handle_index(self, _req):
+                  return web.Response(text="<html><head></head><body><div id='root'></div></body></html>", content_type="text/html")
+              async def handle_create_session(self, _req):
+                  return web.json_response({"id": "s1"})
+              def build_app(self):
+                  app = web.Application()
+                  app.router.add_get("/", self.handle_index)
+                  return app
+
+          async def run():
+              with tempfile.TemporaryDirectory() as td:
+                  (Path(td) / "index.html").write_text(
+                      '<html><head><title>Haru</title></head><body>'
+                      '<div id="root"><select><option value="ja" selected>日本語</option><option value="en">English</option></select></div>'
+                      '</body></html>',
+                      encoding="utf-8",
+                  )
+                  srv = DummyServer(td)
+                  defaults = {"temperature": 0.7, "top_k": 25, "top_p": 1.0, "seed": None, "eop_bias": 0.0}
+                  app = ui.build_app_with_sampling(srv, defaults, {}, "ja", DummySettings)
+                  async with TestClient(TestServer(app)) as client:
+                      url = str(client.make_url("/"))
+                      proc = await asyncio.to_thread(
+                          subprocess.run,
+                          [chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--dump-dom", url],
+                          capture_output=True, text=True, timeout=15, check=True,
+                      )
+                      assert "⚙ 詳細設定" in proc.stdout
+                      print("HEADLESS_CHROME_DOM_SMOKE_OK")
+
+          asyncio.run(run())
+          PY
+
   cpp-cpu-tests:
     name: C++ CPU Unit & NVFP4 Parity Tests
     runs-on: ubuntu-24.04

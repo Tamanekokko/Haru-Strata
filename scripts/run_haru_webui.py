@@ -37,7 +37,6 @@ def _default_lib_path() -> str:
         return env_lib
     repo_root = Path(__file__).resolve().parent.parent
     for rel in (
-        "lib/libstrata_haru_standalone.so",
         "Strata/build/libstrata_haru_standalone.so",
         "build/libstrata_haru_standalone.so",
         "engine/build/libstrata_haru_standalone.so",

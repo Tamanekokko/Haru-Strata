@@ -26,7 +26,7 @@ Environment variables:
   CUDACXX                  Path to nvcc (e.g. /usr/local/cuda-12.9/bin/nvcc for V100)
   CUDA_ARCHS               Semicolon-separated SM list (default: auto-detected via nvidia-smi)
   JOBS                     Parallel build jobs (default: nproc)
-  HARU_FORCE_REAPPLY=1     Reset an existing patched Strata checkout and reapply cleanly
+  HARU_FORCE_REAPPLY=1     Reset an existing patched Strata checkout (git reset --hard + clean -fd -e build; removes untracked files outside build/) and reapply cleanly
   STRATA_UPSTREAM_URL      Override upstream Strata git URL
 
 Examples:

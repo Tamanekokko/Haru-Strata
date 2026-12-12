@@ -251,16 +251,22 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
         'const closeBtn=document.getElementById("haru-advanced-close");'
         'const frame=panel.querySelector("iframe");'
         f'const defJa={"true" if japanese else "false"};'
+        'const setText=(el,v)=>{if(el&&el.textContent!==v)el.textContent=v;};'
         'const detectJa=()=>{for(const s of document.querySelectorAll("#root select")){'
         'if(s.querySelector("option[value=\\"ja\\"]")&&s.querySelector("option[value=\\"en\\"]"))return s.value==="ja";}'
         'return defJa;};'
         'const syncLang=()=>{const ja=detectJa();const l=ja?"詳細設定":"Advanced settings";'
-        'tab.textContent="⚙ "+l;titleEl.textContent=l;closeBtn.textContent=ja?"閉じる":"Close";'
-        'frame.title=l;frame.dataset.lang=ja?"ja":"en";};'
+        'setText(tab,"⚙ "+l);setText(titleEl,l);setText(closeBtn,ja?"閉じる":"Close");'
+        'if(frame.title!==l)frame.title=l;'
+        'const lc=ja?"ja":"en";if(frame.dataset.lang!==lc)frame.dataset.lang=lc;};'
         'const sync=()=>{const inConv=!!document.querySelector("#root canvas[width=\\"1080\\"]");'
-        'tab.hidden=inConv;if(inConv&&panel.open)panel.close();syncLang();};'
-        'new MutationObserver(sync).observe(document.body,{childList:true,subtree:true});'
-        'document.body.addEventListener("change",syncLang,true);sync();'
+        'if(tab.hidden!==inConv)tab.hidden=inConv;'
+        'if(inConv&&panel.open)panel.close();syncLang();};'
+        'let queued=false;const sched=()=>{if(queued)return;queued=true;'
+        'requestAnimationFrame(()=>{queued=false;sync();});};'
+        'const root=document.getElementById("root");'
+        'if(root)new MutationObserver(sched).observe(root,{childList:true,subtree:true});'
+        'document.body.addEventListener("change",sched,true);sync();'
         'tab.addEventListener("click",()=>{syncLang();'
         'frame.src=frame.dataset.src+"?lang="+(frame.dataset.lang||"en");panel.showModal();});'
         'frame.addEventListener("load",()=>frame.contentDocument?.addEventListener("keydown",event=>{'
@@ -290,9 +296,7 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
             'const o=options?{...options}:{};'
             'const isV=(typeof o.mimeType==="string"&&o.mimeType.startsWith("video/"))||'
             '(stream&&typeof stream.getVideoTracks==="function"&&stream.getVideoTracks().length>0);'
-            'const inConv=!!document.querySelector("#root canvas[width=\\"1080\\"]");'
             'if(isV&&(MODE==="audio"||MODE==="off"))return noopRec();'
-            'if(!isV&&inConv&&MODE==="off")return noopRec();'
             'let s=stream;const cl=[];'
             'if(isV&&stream&&typeof stream.getVideoTracks==="function"&&typeof stream.getAudioTracks==="function"){'
             'const vt=stream.getVideoTracks();'
@@ -305,6 +309,11 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
             '}'
             '}'
             'const r=new N(s,o);'
+            'if(!isV&&MODE==="off"){'
+            'let muted=false;const os=r.start.bind(r),op=r.stop.bind(r);'
+            'r.start=ts=>{if(document.querySelector("#root canvas[width=\\"1080\\"]")){muted=true;return;}muted=false;return os(ts);};'
+            'r.stop=()=>{if(muted){muted=false;return;}return op();};'
+            '}'
             'if(isV&&cl.length){'
             'r.addEventListener("stop",()=>{for(const t of cl){try{t.stop();}catch(_){}}});'
             '}'
@@ -403,11 +412,16 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
             raise web.HTTPUnsupportedMediaType()
         if request.content_length is not None and request.content_length > 4096:
             raise web.HTTPRequestEntityTooLarge(max_size=4096, actual_size=request.content_length)
-        raw = await request.content.read(4097)
-        if len(raw) > 4096:
-            raise web.HTTPRequestEntityTooLarge(max_size=4096, actual_size=len(raw))
+        buf = bytearray()
+        while len(buf) <= 4096:
+            chunk = await request.content.read(4097 - len(buf))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if len(buf) > 4096:
+            raise web.HTTPRequestEntityTooLarge(max_size=4096, actual_size=len(buf))
         try:
-            parsed_qs = urllib.parse.parse_qs(raw.decode("utf-8"), keep_blank_values=True)
+            parsed_qs = urllib.parse.parse_qs(buf.decode("utf-8"), keep_blank_values=True)
         except UnicodeDecodeError:
             raise web.HTTPBadRequest(text="invalid UTF-8 form body") from None
         form = {key: vals[-1] for key, vals in parsed_qs.items()}
@@ -424,8 +438,9 @@ def build_app_with_sampling(server, defaults, startup_overrides, language, sessi
             response = web.HTTPSeeOther(location=f"{_PAGE}?saved=1{lang_suffix}")
             # Store decimal strings so 64-bit seeds round-trip without JavaScript precision loss.
             cookie = json.dumps({key: "" if value is None else str(value) for key, value in values.items()})
+            is_secure = request.secure or request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
             response.set_cookie(_COOKIE, cookie, path="/", max_age=30 * 86400, httponly=True,
-                                samesite="Lax", secure=request.secure)
+                                samesite="Lax", secure=is_secure)
         raise response
 
     server.handle_index = handle_index
