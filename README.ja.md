@@ -1,12 +1,13 @@
 # Haru-Strata
 
 [![CI](https://github.com/kuraneko1/Haru-Strata/actions/workflows/ci.yml/badge.svg)](https://github.com/kuraneko1/Haru-Strata/actions/workflows/ci.yml)
+[![Model: Haru-122B GGUF](https://img.shields.io/badge/%F0%9F%A4%97%20Model-Haru--122B--GGUF-yellow)](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF)
 ![Platform: Linux + NVIDIA CUDA](https://img.shields.io/badge/Platform-Linux%20%2B%20NVIDIA%20CUDA%20Only-76B900)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [English](README.md) | 日本語
 
-上流 [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) に対するクリーンな **Haru 専用パッチセット** です。[`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) (`Haru-122B-A10B-Preview-GGUF`) のリアルタイム全二重音声対話を **PyTorch 不要の C++20/CUDA** で実行できます。
+上流 [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) に対するクリーンな **Haru 専用パッチセット** です。[`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) ([`Haru-122B-A10B-Preview-GGUF`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF)) のリアルタイム全二重音声対話を **PyTorch 不要の C++20/CUDA** で実行できます。
 
 > [!NOTE]
 > - **動作環境**: **Linux + NVIDIA CUDA GPU 専用**（V100 `sm_70` 〜 Blackwell `sm_120`、1GPU・2GPU 対応、`NVFP4` 公式サポート）。Windows・macOS・AMD GPU は非対応です。
