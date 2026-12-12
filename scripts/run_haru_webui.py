@@ -487,8 +487,12 @@ def _apply_engine_env_flags(args: argparse.Namespace) -> None:
         os.environ["STRATA_HARU_PEER_MAX_VRAM_GIB"] = f"{args.peer_max_vram:g}"
     if getattr(args, "gpu_layers", None) is not None:
         os.environ["STRATA_HARU_GPU_LAYERS"] = str(args.gpu_layers)
-    if getattr(args, "dense_q8", None) is not None:
+    if getattr(args, "dense_q5", False):
+        os.environ["STRATA_Q36_DENSE_Q8"] = "q5"
+    elif getattr(args, "dense_q8", None) is not None:
         os.environ["STRATA_Q36_DENSE_Q8"] = "0" if args.dense_q8 == "off" else ("1" if args.dense_q8 == "all" else args.dense_q8)
+    if getattr(args, "lazy_embed", None) is not None:
+        os.environ["STRATA_HARU_LAZY_EMBED"] = "1" if args.lazy_embed else "0"
 
 
 def main() -> None:
@@ -547,8 +551,12 @@ def main() -> None:
                      help="Maximum context length in frames (default: 32768)")
     eng.add_argument("--kv", choices=["fp16", "int8"], default=None,
                      help="Attention KV cache format: fp16 (default) or int8 (~half KV VRAM; sets STRATA_HARU_KV_Q8)")
-    eng.add_argument("--dense-q8", nargs="?", const="all", choices=["off", "all", "safe", "shexp"], default=None,
-                     help="Quantize LM dense weights to Q8_0 to save ~4 GiB VRAM (flag alone = all; required for 12 GB main GPU; sets STRATA_Q36_DENSE_Q8)")
+    eng.add_argument("--dense-q8", nargs="?", const="all", choices=["off", "all", "q5", "safe", "shexp"], default=None,
+                     help="Quantize LM dense weights to Q8_0 (or q5) to save ~4-5.6 GiB VRAM (flag alone = all; sets STRATA_Q36_DENSE_Q8)")
+    eng.add_argument("--dense-q5", action="store_true",
+                     help="Quantize LM dense weights to Q5_0 (saves ~5.6 GiB VRAM; recommended for 1x 16GB RX 9060 XT)")
+    eng.add_argument("--lazy-embed", action=argparse.BooleanOptionalAction, default=None,
+                     help="On-demand mmapped token embedding lookup (saves ~1.4 GiB RAM, bit-identical; auto-enabled on 1-GPU)")
     eng.add_argument("--lm-head-int8", action=argparse.BooleanOptionalAction, default=True,
                      help="Quantize lm_head to INT8 to save ~0.7 GiB VRAM (default: enabled; use --no-lm-head-int8 for FP16)")
     eng.add_argument("--host-topk", type=int, default=0,

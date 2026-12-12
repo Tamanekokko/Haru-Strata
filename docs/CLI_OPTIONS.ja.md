@@ -28,7 +28,9 @@
 | `--threads N` | `0`（自動） | — | ホスト常駐 MoE 層の CPU ワーカースレッド数。`0` は物理コア数 − 1 を自動選択。4 コア CPU では WebSocket/Opus I/O 用に 1 コア空けるため `--threads 3` の明示指定を推奨。 |
 | `--context N` | `32768` | — | コンテキスト長（フレーム数、**7.5 Hz = 133.33 ms/frame**）。`32768` で **約 72 分**（FP16 KV `768 MiB` / INT8 KV `396 MiB`）。最小 `64`。 |
 | `--kv {fp16,int8}` | `fp16` | `STRATA_HARU_KV_Q8` | Attention KV キャッシュ形式。`int8` は 64 要素ごとに FP16 スケールを持つ対称 INT8 量子化で KV VRAM を約半分に削減（わずかな丸め誤差が入る）。 |
-| `--dense-q8 [off\|all\|safe\|shexp]` | `off` | `STRATA_Q36_DENSE_Q8` | LM の密行列をロード時に Q8_0 量子化（`--dense-q8` 単独指定で `all`）。**約 4.0 GiB の VRAM を節約**（`8.51 → 4.52 GiB`）し、**12 GB メイン GPU（例: 12GB × 2）での起動に必須**。24 GB カードでも +3 層多く GPU に載りホスト RAM を約 3.8 GiB 削減可能。 |
+| `--dense-q8 [off\|all\|safe\|shexp\|q5]` | `off` | `STRATA_Q36_DENSE_Q8` | LM の密行列をロード時に量子化（`--dense-q8` 単独指定で `all`）。`all`（Q8_0）は **約 4.0 GiB 節約**（`8.51 → 4.52 GiB`、完全無劣化）、`q5`（Q5_0）はさらに約 1.3 GiB 節約し 16 GB GPU で +1 MoE 層を載せつつ日本語品質を維持。 |
+| `--dense-q5` | off | `STRATA_Q36_DENSE_Q8=q5` | `--dense-q8 q5` の短縮指定（Q5_0 密行列量子化、1× 16 GB RX 9060 XT + 60 GiB RAM 構成に推奨）。 |
+| `--lazy-embed` / `--no-lazy-embed` | 自動（1GPU 時は ON） | `STRATA_HARU_LAZY_EMBED` | トークン埋め込みテーブル（`1.42 GiB` FP16）を無名 RAM に常駐させず GGUF から都度読み込む（ビット一致）。1GPU 構成ではホストのページキャッシュ余白を確保するため自動有効化。 |
 | `--lm-head-int8` / `--no-lm-head-int8` | ON（WebUI） / OFF（CLI） | — | 行単位 INT8 `lm_head`（制御トークン行は FP32 で高精度維持）。**約 0.71 GiB VRAM 節約**。12〜32 GB GPU では ON 推奨。 |
 | `--host-topk N` | `0`（WebUI） / `8`（CLI） | `STRATA_HOST_TOPK` | ホスト常駐 MoE 層のアクティブエキスパート数（WebUI は `0..8` で `0` = 全 8 個、`strata-haru` CLI は `1..8`）。Prefill と末尾 4 層は常に `K=8` を維持。`6` にするとホストメモリ帯域消費を約 22.5% 削減。 |
 | `--reserve-gib G` | `0.5` | — | ランタイム用ワークスペースとしてメイン／サブ GPU に残す空き VRAM（GiB）。 |
@@ -88,6 +90,7 @@
 | `--out-wav PATH` | `""` | モデル返答音声の出力 WAV パス。 |
 | `--frames N` | `--user-wav` 準拠または `30` | 実行するフレーム数（1 フレーム = 133.33 ms）。 |
 | `--speak-first` | off | モデルから先に話し始める。 |
+| `--batch N` | `0`（自動） | プロンプト prefill のチャンクサイズ（`0` で 2GPU 時 `256`、1GPU 時 `64` を自動選択）。 |
 | `--seed N` | `42` | 乱数シード。 |
 
 終了コードは Strata 標準に準拠（`0`: 正常 / `--help`、`1`: 実行エラー、`2`: 引数エラー）。
@@ -115,6 +118,8 @@
 | :--- | :--- | :--- |
 | `HARU_NO_PROMPT_CACHE=1` | `0` | プロンプト KV/GDN スナップショットキャッシュを無効化（RAM を最大 約 1.5〜2 GiB 節約）。 |
 | `STRATA_HARU_STREAM_PF=0/1` | auto | 2GPU ピア側ストリーミング prefill（サブ GPU の空き VRAM >= 1.8 GiB で自動 ON）。 |
+| `STRATA_NO_PEER_LM_HEAD=1` | `0` | 2GPU P2P 時の GPU 1 への INT8 `TextIOHead`（`lm_head`）オフロードを無効化。 |
+| `STRATA_ZC_HOST_PKT=1` | `0` | ゼロコピー固定ホストパケット転送を有効化（RDNA4 での非コヒーレント `atomicAdd` ハング防止のため既定無効）。 |
 
 ---
 
@@ -145,6 +150,12 @@ python3 scripts/run_haru_webui.py \
 # 5) AMD ROCm/HIP 2GPU 16 GB + 16 GB（例: RX 9060 XT 16GB × 2）+ 60 GB DDR5
 python3 scripts/run_haru_webui.py \
   --model-dir ./Haru-122B-A10B-Preview-GGUF --haru-pkg ./Haru/haru \
-  --device 0 --peer 1 --dense-q8 --kv int8 --lm-head-int8 \
+  --device 0 --peer 1 --dense-q8 all --kv int8 --lm-head-int8 --host-mmap on \
   --reserve-gib 0.5 --threads 6 --network-profile local --webrtc off
+
+# 6) AMD ROCm/HIP 1GPU 16 GB（例: RX 9060 XT 16GB × 1）+ 60 GB DDR5（スワップ 0）
+python3 scripts/run_haru_webui.py \
+  --model-dir ./Haru-122B-A10B-Preview-GGUF --haru-pkg ./Haru/haru \
+  --device 0 --peer -1 --dense-q5 --kv int8 --lm-head-int8 \
+  --reserve-gib 0.5 --context 8192 --threads 6 --network-profile local --webrtc off
 ```

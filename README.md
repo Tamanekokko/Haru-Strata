@@ -13,14 +13,14 @@ Built as a clean patch set (`patches/haru-strata.patch`) on top of [`Niko1221/St
 
 > [!NOTE]
 > - **Supported Platforms**:
->   - **Linux + AMD ROCm/HIP** (verified end-to-end on dual **Radeon RX 9060 XT 16GB**, `gfx1200` RDNA4, P2P enabled + Ryzen 5 7600 AVX-512 + 60 GiB DDR5)
+>   - **Linux + AMD ROCm/HIP** (verified end-to-end on both **2× and 1× Radeon RX 9060 XT 16GB**, `gfx1200` RDNA4, P2P enabled + Ryzen 5 7600 AVX-512 + 60 GiB DDR5)
 >   - **Linux + NVIDIA CUDA** (`sm_70` V100 through `sm_120` Blackwell, 1GPU & 2GPU — upstream support preserved)
 > - **Quantization**: Official `NVFP4` GGUF (`Haru-122B-A10B-Preview-GGUF`, ~74 GiB) loaded directly with zero conversion.
 > - **Unofficial Fork**: Independent community fork not affiliated with `kuraneko1`, `Niko1221`, `higurashi-ai`, Alibaba Cloud, Microsoft, or Kyutai. See [`LICENSE`](LICENSE).
 
 **Documentation**
 - [CLI Flags & Options](docs/CLI_OPTIONS.md) — Full WebUI, CLI, and build flag reference + ready-to-run recipes
-- [Verified Hardware & Benchmarks](docs/TESTED_CONFIGS.md) — 7 live-tested 1GPU / 2GPU configs (AMD ROCm 16+16 GB & CUDA 12–32 GB)
+- [Verified Hardware & Benchmarks](docs/TESTED_CONFIGS.md) — 8 live-tested 1GPU / 2GPU configs (AMD ROCm 16 GB / 16+16 GB & CUDA 12–32 GB)
 - [Troubleshooting & Tuning](docs/TROUBLESHOOTING.md) — GPU/RAM fixes, Tailscale buffering, silence/CFG/temperature tuning
 - [Manual Build & WebRTC Guide](docs/HARU_STANDALONE.md) — Manual CMake build and optional WebRTC setup
 
@@ -51,25 +51,28 @@ Every optimization below was A/B benchmarked on real hardware and parity-verifie
 | **`k_gemv_q8_0_f32_v4`** (`q36_engine.cu`) | Wave32 2-row/warp, 4 Q8_0 blocks/iter, 4B coalesced loads + `float4` activation reuse | 3072×3072 dense GEMV **`161.0 → 241.8 GB/s`** (**1.50×**) |
 | **`iq_kernels.cu`** (`get_int_b2`, `get_int_from_table_16`) | Unaligned 4B `__builtin_memcpy` + `__builtin_amdgcn_perm` enabled across `__HIPCC__` | Reduced RDNA4 NVFP4 dequant memory instructions |
 | **`nvfp4_avx512.cpp`** (`row_dot_quad_t1`, `codes64`) | 4-row simultaneous `NT==1` kernel + single-instruction `_mm512_permutexvar_epi64` (`vpermq`) | CPU MoE **`50.8 → 61.0 GB/s`** (DDR5-5200 ceiling on 6 physical cores) |
+| **Peer `TextIOHead` Offload** (`haru_engine.cpp`) | Offloads INT8 `lm_head` (`0.71 GiB`) to GPU 1 in 2GPU P2P mode (`STRATA_NO_PEER_LM_HEAD=1` disables) | `post` latency **`5.18 → 2.70 ms`** and frees GPU 0 VRAM for extra MoE layers |
+| **Zero-Loss VRAM & Page-Cache Reclamation** (`q36_engine.cu`, `dense_q8_quant.cuh`, `gguf_reader.hpp`, `audio_head.cu`) | Caps attention/GEMM buffers (`+786 MiB` VRAM), adds `cudaHostAlloc` pinned staging for dense quant + double `POSIX_FADV_DONTNEED` (`+8.12 GiB` page cache freed), and auto-enables 1GPU `direct-mmap` + `--lazy-embed` (`-1.42 GiB` anon RAM) | 2GPU Q8_0 **`62.46 → 59.72 ms/frame`** (`6/11/31`); 1GPU Q5_0 **`355 → 63.82 ms/frame`** (**5.57×**, `RTF 0.479`, zero swap on 60 GiB DDR5) |
 
 ---
 
-## Dual RX 9060 XT 16GB (`gfx1200`) Real-Hardware Benchmarks
+## RX 9060 XT 16GB (`gfx1200`) Real-Hardware Benchmarks (2GPU & 1GPU)
 
-Haru runs at **7.5 Hz** (`133.33 ms/frame` real-time budget, `RTF < 1.0`). Measured on **2× AMD Radeon RX 9060 XT 16GB** (`gfx1200`, PCIe Gen5 x16 P2P) + **Ryzen 5 7600** (6C/12T AVX-512) + **60 GiB DDR5** with `Haru-122B-A10B-Preview-GGUF` (`NVFP4`, `--dense-q8 --kv int8 --lm-head-int8 --context 32768 --threads 6`):
+Haru runs at **7.5 Hz** (`133.33 ms/frame` real-time budget, `RTF < 1.0`). Measured on **AMD Radeon RX 9060 XT 16GB** (`gfx1200`, PCIe Gen5 x16 P2P) + **Ryzen 5 7600** (6C/12T AVX-512) + **60 GiB DDR5** with `Haru-122B-A10B-Preview-GGUF` (`NVFP4`, `--kv int8 --lm-head-int8 --reserve-gib 0.5 --threads 6`, zero swap, no `--allow-oom`):
 
-| Profile | Layer Split (GPU0 / GPU1 / RAM) | Steady-State Latency | RTF | Breakdown (`enc / lm / post / dec`) | Notes |
+| Profile | Layer Split (GPU0 / GPU1 / Host) | Steady-State Latency | RTF | Breakdown (`enc / lm / post / dec`) | Notes |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| Initial HIP port (before tuning) | `4 / 12 / 32` | `70.25 ms/frame` | `0.527` | `3.84 / 50.11 / 12.63 / 3.66` | Baseline after ROCm port |
-| **WebUI / Live Call Recommended** (`--reserve-gib 0.5 --host-topk 8`) | **`4 / 12 / 32`** | **`62.46 ms/frame`** (CLI)<br>**`64.61 ms/frame`** (WS burst) | **`0.468`**<br>**`0.485`** | `3.47 / 50.72 / 4.97 / 3.30` | **Live WS voice call PASS** (11.2 s ref-audio, 3.27 s initial / **24 ms** cached reconnect, GPU0 `14.9 GiB`, GPU1 `15.6 GiB`, RAM `45 GiB`) |
-| Offline CLI, tight VRAM (`--reserve-gib 0.3 --host-topk 8`) | `5 / 12 / 31` | **`62.09 ms/frame`** | **`0.466`** | `3.47 / 50.15 / 5.17 / 3.30` | No-reference CLI only (see note below) |
-| Offline CLI, fast mode (`--reserve-gib 0.3 --host-topk 6`) | `5 / 12 / 31` | **`56.71 ms/frame`** | **`0.425`** | `3.47 / 44.69 / 5.24 / 3.31` | Top-6 host experts for max speed |
+| Initial HIP port (2GPU baseline) | `4 / 12 / 32` | `70.25 ms/frame` | `0.527` | `3.84 / 50.11 / 12.63 / 3.66` | Baseline before RDNA4 tuning |
+| **2GPU Q8_0 (100% Lossless, Recommended)** (`--dense-q8 all --host-mmap on --context 32768`) | **`6 / 11 / 31`** | **`59.72 ms/frame`** | **`0.448`** | `3.47 / 50.25 / 2.70 / 3.30` | Peer `TextIOHead` on GPU 1; Max RSS `42.54 GiB`; **Zero-PyTorch WebUI E2E PASS** (`47.2 s` ready) |
+| **2GPU Q5_0 (High-Speed)** (`--dense-q5 --host-mmap on --context 32768`) | **`7 / 11 / 30`** | **`54.86 ms/frame`** | **`0.411`** | `3.47 / 45.36 / 2.73 / 3.31` | Peer `TextIOHead` on GPU 1; Max RSS `39.82 GiB`; `20.7 s` load |
+| **1GPU Q5_0 (Recommended 1GPU)** (`--peer -1 --dense-q5 --context 8192`) | **`7 / 0 / 41`** | **`63.82 ms/frame`** | **`0.479`** | `3.47 / 52.09 / 4.97 / 3.28` | Auto `direct-mmap` + `--lazy-embed`; Max RSS `53.35 GiB`, zero swap; **Zero-PyTorch WebUI E2E PASS** (`44.1 s` ready) |
+| **1GPU Q8_0 (100% Lossless 1GPU)** (`--peer -1 --dense-q8 all --context 8192`) | **`5 / 0 / 43`** | **`98.07 ms/frame`** | **`0.736`** | `3.47 / 83.89 / 7.39 / 3.32` | Auto `direct-mmap` + `--lazy-embed`; Max RSS `55.21 GiB`, zero swap |
 
 > [!IMPORTANT]
 > **Always use `--reserve-gib 0.5` (the default) for WebUI live voice calls on 16 GB GPUs.**
 > Uploading a reference voice clip triggers `VibeVoiceCodec::encode_clip_host` (~176 MiB dynamic workspace on GPU 0). At `--reserve-gib 0.3`, GPU 0 maps a 5th expert layer leaving too little headroom for the codec workspace + hipBLASLt module load, causing `hipModuleLoad failed / cublas status 6`. `--reserve-gib 0.5` keeps ~1.0 GiB free on GPU 0 at only `0.37 ms/frame` difference.
 
-See [Verified Hardware & Benchmarks](docs/TESTED_CONFIGS.md) for the full 7-configuration matrix (including 6 NVIDIA CUDA setups).
+See [Verified Hardware & Benchmarks](docs/TESTED_CONFIGS.md) for the full 8-configuration matrix (including 6 NVIDIA CUDA setups).
 
 ---
 
@@ -134,8 +137,18 @@ python3 -m venv .venv-webui
   --model-dir ./Haru-122B-A10B-Preview-GGUF \
   --haru-pkg ./Haru/haru \
   --device 0 --peer 1 \
-  --dense-q8 --kv int8 --lm-head-int8 \
+  --dense-q8 all --kv int8 --lm-head-int8 --host-mmap on \
   --reserve-gib 0.5 --threads 6 \
+  --network-profile local --webrtc off \
+  --host 0.0.0.0 --port 8998
+
+# AMD 1GPU 16 GB (e.g. 1× RX 9060 XT) + 60 GB DDR5 (auto direct-mmap + lazy-embed, zero swap)
+.venv-webui/bin/python scripts/run_haru_webui.py \
+  --model-dir ./Haru-122B-A10B-Preview-GGUF \
+  --haru-pkg ./Haru/haru \
+  --device 0 --peer -1 \
+  --dense-q5 --kv int8 --lm-head-int8 \
+  --reserve-gib 0.5 --context 8192 --threads 6 \
   --network-profile local --webrtc off \
   --host 0.0.0.0 --port 8998
 ```

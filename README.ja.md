@@ -13,14 +13,14 @@
 
 > [!NOTE]
 > - **動作環境**:
->   - **Linux + AMD ROCm/HIP**（**Radeon RX 9060 XT 16GB × 2**, `gfx1200` RDNA4, P2P 有効 + Ryzen 5 7600 AVX-512 + 60 GiB DDR5 でライブ通話まで実機検証済み）
+>   - **Linux + AMD ROCm/HIP**（**Radeon RX 9060 XT 16GB × 2 および × 1**, `gfx1200` RDNA4, P2P 有効 + Ryzen 5 7600 AVX-512 + 60 GiB DDR5 で WebUI E2E まで実機検証済み）
 >   - **Linux + NVIDIA CUDA**（V100 `sm_70` 〜 Blackwell `sm_120`, 1GPU・2GPU — 上流サポートを維持）
 > - **対応量子化**: 公式 `NVFP4` GGUF（`Haru-122B-A10B-Preview-GGUF`, 約 74 GiB）を再変換なしで直接読み込み。
 > - **非公式フォーク**: 独立したコミュニティフォークであり、`kuraneko1`、`Niko1221`、`higurashi-ai`、Alibaba Cloud、Microsoft、Kyutai とは無関係です。詳細は [`LICENSE`](LICENSE) を参照してください。
 
 **ドキュメント**
 - [詳細フラグ・オプション解説](docs/CLI_OPTIONS.ja.md) — WebUI / CLI / ビルド全フラグと構成別レシピ
-- [実機検証済み構成・ベンチマーク](docs/TESTED_CONFIGS.ja.md) — 1GPU / 2GPU 全 7 構成の実測データ（AMD ROCm 16+16 GB・CUDA 12–32 GB）
+- [実機検証済み構成・ベンチマーク](docs/TESTED_CONFIGS.ja.md) — 1GPU / 2GPU 全 8 構成の実測データ（AMD ROCm 16 GB / 16+16 GB・CUDA 12–32 GB）
 - [トラブルシューティング＆会話チューニング](docs/TROUBLESHOOTING.ja.md) — GPU/RAM エラー、Tailscale 音切れ、無言/CFG/温度調整
 - [手動ビルド・WebRTC ガイド](docs/HARU_STANDALONE.ja.md) — 手動 CMake ビルドと WebRTC 設定
 
@@ -51,25 +51,28 @@
 | **`k_gemv_q8_0_f32_v4`**（`q36_engine.cu`） | Wave32 2-row/warp、4 Q8_0 ブロック並列、4B コアレスロード＋`float4` 活性再利用 | 3072×3072 dense GEMV **`161.0 → 241.8 GB/s`**（**1.50×**） |
 | **`iq_kernels.cu`**（`get_int_b2`, `get_int_from_table_16`） | 4B `__builtin_memcpy` 化＋`__builtin_amdgcn_perm` を `__HIPCC__` 全般へ拡張 | RDNA4 NVFP4 逆量子化のメモリ命令数を削減 |
 | **`nvfp4_avx512.cpp`**（`row_dot_quad_t1`, `codes64`） | `NT==1` 向け 4 行同時カーネル＋`_mm512_permutexvar_epi64`（`vpermq`）単一命令化 | CPU MoE **`50.8 → 61.0 GB/s`**（物理 6 コアで DDR5-5200 帯域天井に到達） |
+| **Peer `TextIOHead` オフロード**（`haru_engine.cpp`） | 2GPU P2P INT8 時に `TextIOHead`（`0.71 GiB`）を GPU 1 へ配置（`STRATA_NO_PEER_LM_HEAD=1` で無効化可） | `post` レイテンシ **`5.18 → 2.70 ms`**、GPU 0 の MoE 層数も増加 |
+| **無劣化 VRAM・ページキャッシュ回収**（`q36_engine.cu`, `dense_q8_quant.cuh`, `gguf_reader.hpp`, `audio_head.cu`） | Attention/GEMM バッファ上限化（`+786 MiB` VRAM）、Dense 量子化用ピン留めホストステージング＋二重 `POSIX_FADV_DONTNEED`（`+8.12 GiB` ページキャッシュ解放）、1GPU 時 `direct-mmap`＋`--lazy-embed`（`-1.42 GiB` 無名 RAM）自動有効化 | 2GPU Q8_0 **`62.46 → 59.72 ms/frame`**（`6/11/31`）、1GPU Q5_0 **`355 → 63.82 ms/frame`**（**5.57×**、`RTF 0.479`、60 GiB DDR5 スワップ 0） |
 
 ---
 
-## RX 9060 XT 16GB × 2（`gfx1200`）実機ベンチマーク
+## RX 9060 XT 16GB（`gfx1200`）実機ベンチマーク（2GPU・1GPU）
 
-Haru のリアルタイム動作基準は **7.5 Hz**（`133.33 ms/frame`、`RTF < 1.0`）です。**AMD Radeon RX 9060 XT 16GB × 2**（`gfx1200`, PCIe Gen5 x16 P2P）+ **Ryzen 5 7600**（6C/12T AVX-512）+ **60 GiB DDR5** にて `Haru-122B-A10B-Preview-GGUF`（`NVFP4`, `--dense-q8 --kv int8 --lm-head-int8 --context 32768 --threads 6`）で実測した結果です。
+Haru のリアルタイム動作基準は **7.5 Hz**（`133.33 ms/frame`、`RTF < 1.0`）です。**AMD Radeon RX 9060 XT 16GB**（`gfx1200`, PCIe Gen5 x16 P2P）+ **Ryzen 5 7600**（6C/12T AVX-512）+ **60 GiB DDR5** にて `Haru-122B-A10B-Preview-GGUF`（`NVFP4`, `--kv int8 --lm-head-int8 --reserve-gib 0.5 --threads 6`、スワップ 0、`--allow-oom` 不使用）で実測した結果です。
 
-| 構成プロファイル | 層分割（GPU0 / GPU1 / RAM） | 定常レイテンシ | RTF | 内訳（`enc / lm / post / dec`） | 備考 |
+| 構成プロファイル | 層分割（GPU0 / GPU1 / Host） | 定常レイテンシ | RTF | 内訳（`enc / lm / post / dec`） | 備考 |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| 移植直後（最適化前） | `4 / 12 / 32` | `70.25 ms/frame` | `0.527` | `3.84 / 50.11 / 12.63 / 3.66` | ROCm/HIP 移植ベースライン |
-| **WebUI・ライブ通話 推奨**（`--reserve-gib 0.5 --host-topk 8`） | **`4 / 12 / 32`** | **`62.46 ms/frame`**（CLI）<br>**`64.61 ms/frame`**（WS バースト） | **`0.468`**<br>**`0.485`** | `3.47 / 50.72 / 4.97 / 3.30` | **ライブ WS 音声通話 PASS**（11.2 秒リファレンス音声登録、初回 3.27 s／再接続 **24 ms**、GPU0 `14.9 GiB` / GPU1 `15.6 GiB` / RAM `45 GiB`） |
-| オフライン CLI・VRAM 詰め（`--reserve-gib 0.3 --host-topk 8`） | `5 / 12 / 31` | **`62.09 ms/frame`** | **`0.466`** | `3.47 / 50.15 / 5.17 / 3.30` | リファレンス音声なし CLI 専用（下記注意参照） |
-| オフライン CLI・高速（`--reserve-gib 0.3 --host-topk 6`） | `5 / 12 / 31` | **`56.71 ms/frame`** | **`0.425`** | `3.47 / 44.69 / 5.24 / 3.31` | ホスト層 top-6 で最速化 |
+| 移植直後（2GPU ベースライン） | `4 / 12 / 32` | `70.25 ms/frame` | `0.527` | `3.84 / 50.11 / 12.63 / 3.66` | RDNA4 最適化前 |
+| **2GPU Q8_0（完全無劣化・推奨）**（`--dense-q8 all --host-mmap on --context 32768`） | **`6 / 11 / 31`** | **`59.72 ms/frame`** | **`0.448`** | `3.47 / 50.25 / 2.70 / 3.30` | Peer `TextIOHead` を GPU 1 へ配置、Max RSS `42.54 GiB`、**Zero-PyTorch WebUI E2E PASS**（`47.2 s` 準備完了） |
+| **2GPU Q5_0（高速）**（`--dense-q5 --host-mmap on --context 32768`） | **`7 / 11 / 30`** | **`54.86 ms/frame`** | **`0.411`** | `3.47 / 45.36 / 2.73 / 3.31` | Peer `TextIOHead` を GPU 1 へ配置、Max RSS `39.82 GiB`、ロード `20.7 s` |
+| **1GPU Q5_0（1GPU 推奨）**（`--peer -1 --dense-q5 --context 8192`） | **`7 / 0 / 41`** | **`63.82 ms/frame`** | **`0.479`** | `3.47 / 52.09 / 4.97 / 3.28` | `direct-mmap`＋`--lazy-embed` 自動有効、Max RSS `53.35 GiB`・スワップ 0、**Zero-PyTorch WebUI E2E PASS**（`44.1 s` 準備完了） |
+| **1GPU Q8_0（1GPU 完全無劣化）**（`--peer -1 --dense-q8 all --context 8192`） | **`5 / 0 / 43`** | **`98.07 ms/frame`** | **`0.736`** | `3.47 / 83.89 / 7.39 / 3.32` | `direct-mmap`＋`--lazy-embed` 自動有効、Max RSS `55.21 GiB`・スワップ 0 |
 
 > [!IMPORTANT]
 > **16 GB GPU で WebUI のライブ音声通話を行う場合は、必ず `--reserve-gib 0.5`（既定値）を使ってください。**
 > WebUI でリファレンス音声を登録すると `VibeVoiceCodec::encode_clip_host` が GPU 0 に約 176 MiB の動的ワークスペースを確保します。`--reserve-gib 0.3` では GPU 0 に 5 層目が載ってしまい、ワークスペース＋hipBLASLt モジュール読み込みで VRAM が枯渇して `hipModuleLoad failed / cublas status 6` で停止します。`--reserve-gib 0.5` なら GPU 0 に約 1.0 GiB の余白を残しつつ速度差も `0.37 ms/frame` のみで完全安定します。
 
-CUDA 6 構成を含む全 7 構成の詳細は [実機検証済み構成・ベンチマーク](docs/TESTED_CONFIGS.ja.md) を参照してください。
+CUDA 6 構成を含む全 8 構成の詳細は [実機検証済み構成・ベンチマーク](docs/TESTED_CONFIGS.ja.md) を参照してください。
 
 ---
 
@@ -134,8 +137,18 @@ python3 -m venv .venv-webui
   --model-dir ./Haru-122B-A10B-Preview-GGUF \
   --haru-pkg ./Haru/haru \
   --device 0 --peer 1 \
-  --dense-q8 --kv int8 --lm-head-int8 \
+  --dense-q8 all --kv int8 --lm-head-int8 --host-mmap on \
   --reserve-gib 0.5 --threads 6 \
+  --network-profile local --webrtc off \
+  --host 0.0.0.0 --port 8998
+
+# AMD 1GPU 16 GB（例: RX 9060 XT × 1）+ 60 GB DDR5（direct-mmap + lazy-embed 自動有効・スワップ 0）
+.venv-webui/bin/python scripts/run_haru_webui.py \
+  --model-dir ./Haru-122B-A10B-Preview-GGUF \
+  --haru-pkg ./Haru/haru \
+  --device 0 --peer -1 \
+  --dense-q5 --kv int8 --lm-head-int8 \
+  --reserve-gib 0.5 --context 8192 --threads 6 \
   --network-profile local --webrtc off \
   --host 0.0.0.0 --port 8998
 ```

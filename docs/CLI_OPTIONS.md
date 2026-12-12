@@ -28,7 +28,9 @@ Every command also supports `--help` (`-h`) directly from the terminal without r
 | `--threads N` | `0` (auto) | — | CPU worker threads for host-resident MoE layers. `0` auto-selects physical cores − 1. On 4-core CPUs, explicitly passing `--threads 3` keeps 1 core free for WebSocket/Opus I/O. |
 | `--context N` | `32768` | — | Context capacity in frames at **7.5 Hz** (`133.33 ms/frame`). `32768` ≈ **72 min** (`768 MiB` FP16 KV / `396 MiB` INT8 KV). Minimum `64`. |
 | `--kv {fp16,int8}` | `fp16` | `STRATA_HARU_KV_Q8` | Attention KV cache format. `int8` uses per-64-element FP16-scaled symmetric INT8 blocks to roughly halve KV VRAM with minor quantization rounding error. |
-| `--dense-q8 [off\|all\|safe\|shexp]` | `off` | `STRATA_Q36_DENSE_Q8` | Quantize LM dense matrices to Q8_0 on load (`--dense-q8` alone = `all`). Saves **~4.0 GiB VRAM** (`8.51 → 4.52 GiB`) — **required for 12 GB primary GPUs** (e.g. 2× 12 GB) and frees +3 GPU MoE layers on 24 GB cards (reducing host RAM by ~3.8 GiB). |
+| `--dense-q8 [off\|all\|safe\|shexp\|q5]` | `off` | `STRATA_Q36_DENSE_Q8` | Quantize LM dense matrices on load (`--dense-q8` alone = `all`). `all` (Q8_0) saves **~4.0 GiB VRAM** (`8.51 → 4.52 GiB`, 100% lossless); `q5` (Q5_0) saves an extra ~1.3 GiB to fit +1 MoE layer on 16 GB GPUs while preserving Japanese quality. |
+| `--dense-q5` | off | `STRATA_Q36_DENSE_Q8=q5` | Shorthand for `--dense-q8 q5` (Q5_0 dense quantization, recommended for 1× 16 GB RX 9060 XT + 60 GiB RAM). |
+| `--lazy-embed` / `--no-lazy-embed` | auto (on for 1GPU) | `STRATA_HARU_LAZY_EMBED` | Stream token embedding rows on demand from GGUF instead of holding a `1.42 GiB` FP16 table in anonymous RAM (bit-identical). Auto-enabled on single-GPU setups to maximize host page-cache headroom. |
 | `--lm-head-int8` / `--no-lm-head-int8` | on (WebUI) / off (CLI) | — | Per-row INT8 `lm_head` with exact FP32 stream-control token rows. Saves **~0.71 GiB VRAM**. Recommended ON for 12–32 GB GPUs. |
 | `--host-topk N` | `0` (WebUI) / `8` (CLI) | `STRATA_HOST_TOPK` | Active experts per token on host-only MoE layers (`0..8` in WebUI where `0` = full `8`; `1..8` in `strata-haru`). Prefill and the last 4 layers always keep `K=8`. Setting `6` cuts host memory bandwidth by ~22.5% on slower CPUs. |
 | `--reserve-gib G` | `0.5` | — | VRAM kept free on the primary (and peer) GPU for runtime workspaces/staging buffers. |
@@ -88,6 +90,7 @@ Supports all engine flags above (`--model-dir`, `--quant`, `--device`, `--peer`,
 | `--out-wav PATH` | `""` | Output model reply WAV path. |
 | `--frames N` | from `--user-wav` or `30` | Number of 133.33 ms frames to run. |
 | `--speak-first` | off | Have the model open the conversation. |
+| `--batch N` | `0` (auto) | Prompt prefill chunk size (`0` auto-selects `256` on 2GPU, `64` on 1GPU). |
 | `--seed N` | `42` | RNG seed. |
 
 Exit codes follow Strata convention: `0` success / `--help`, `1` runtime failure, `2` CLI usage error.
@@ -115,6 +118,8 @@ Exit codes follow Strata convention: `0` success / `--help`, `1` runtime failure
 | :--- | :--- | :--- |
 | `HARU_NO_PROMPT_CACHE=1` | `0` | Disable prompt KV/GDN snapshot cache (saves up to ~1.5–2 GiB host RAM). |
 | `STRATA_HARU_STREAM_PF=0/1` | auto | 2GPU peer streaming prefill (auto when peer GPU has >= 1.8 GiB free). |
+| `STRATA_NO_PEER_LM_HEAD=1` | `0` | Disable offloading INT8 `TextIOHead` (`lm_head`) onto GPU 1 in 2GPU P2P mode. |
+| `STRATA_ZC_HOST_PKT=1` | `0` | Opt-in zero-copy pinned host packet transport (disabled by default on RDNA4 to avoid non-coherent `atomicAdd` hangs). |
 
 ---
 
@@ -145,6 +150,12 @@ python3 scripts/run_haru_webui.py \
 # 5) AMD ROCm/HIP 2GPU 16 GB + 16 GB (e.g. 2x RX 9060 XT 16GB) + 60 GB DDR5
 python3 scripts/run_haru_webui.py \
   --model-dir ./Haru-122B-A10B-Preview-GGUF --haru-pkg ./Haru/haru \
-  --device 0 --peer 1 --dense-q8 --kv int8 --lm-head-int8 \
+  --device 0 --peer 1 --dense-q8 all --kv int8 --lm-head-int8 --host-mmap on \
   --reserve-gib 0.5 --threads 6 --network-profile local --webrtc off
+
+# 6) AMD ROCm/HIP 1GPU 16 GB (e.g. 1x RX 9060 XT 16GB) + 60 GB DDR5 (zero swap)
+python3 scripts/run_haru_webui.py \
+  --model-dir ./Haru-122B-A10B-Preview-GGUF --haru-pkg ./Haru/haru \
+  --device 0 --peer -1 --dense-q5 --kv int8 --lm-head-int8 \
+  --reserve-gib 0.5 --context 8192 --threads 6 --network-profile local --webrtc off
 ```

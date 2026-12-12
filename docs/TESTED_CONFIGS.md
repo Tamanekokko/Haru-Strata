@@ -2,7 +2,7 @@
 
 English | [日本語](TESTED_CONFIGS.ja.md) · [Back to README](../README.md) · [CLI Options Reference](CLI_OPTIONS.md)
 
-All 7 configurations below were verified end-to-end on real hardware using `Haru-122B-A10B-Preview-GGUF` (`NVFP4`, `--context 32768`, `--lm-head-int8`) with live interactive WebSocket voice conversations (6 NVIDIA CUDA setups over Tailscale HTTPS with `--network-profile internet --webrtc off`, plus 1 AMD ROCm/HIP dual-RDNA4 setup with `--network-profile local --webrtc off` and reference-audio upload).
+All 8 configurations below were verified end-to-end on real hardware using `Haru-122B-A10B-Preview-GGUF` (`NVFP4`, `--lm-head-int8`) with WebUI E2E / live WebSocket voice verification (6 NVIDIA CUDA setups over Tailscale HTTPS with `--network-profile internet --webrtc off`, plus 2 AMD ROCm/HIP RDNA4 setups: 2× and 1× RX 9060 XT 16GB).
 
 Real-time budget for Haru is **`133.33 ms/frame`** (`7.5 Hz`, `RTF < 1.0`).
 
@@ -24,7 +24,7 @@ Real-time budget for Haru is **`133.33 ms/frame`** (`7.5 Hz`, `RTF < 1.0`).
 
 ---
 
-## Verified Configuration Matrix (7 / 7 PASS)
+## Verified Configuration Matrix (8 / 8 PASS)
 
 | # | Target Configuration | Key Flags | Actual VRAM Used | Layer Split (GPU0 / GPU1 / RAM Arena) | Host RAM Used / Avail | CLI Decode Speed (`ms/frame` / RTF) | WebUI / Verification Result |
 | :-: | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -34,7 +34,8 @@ Real-time budget for Haru is **`133.33 ms/frame`** (`7.5 Hz`, `RTF < 1.0`).
 | **4** | **2GPU 24 GB + 24 GB** (`23 + 23 GiB`, x8/x8) | `--device 0 --peer 1 --max-vram 23 --peer-max-vram 23 --threads 3` | GPU0: **`22.2 GiB`**<br>GPU1: **`21.9 GiB`** | `7 / 17 / 24` (`30.38 GiB` RAM) | `35 GiB` / `27 GiB` | **`61.64 ms`** (**RTF 0.462**) *(170-tok prefill: `6.31 s`)* | **PASS** — smooth real-time dialogue & WebM recording |
 | **5** | **2GPU 24 GB + 16 GB** (`23 + 15.5 GiB`, x8/x8) | `--device 0 --peer 1 --max-vram 23 --peer-max-vram 15.5 --threads 3` | GPU0: **`22.2 GiB`**<br>GPU1: **`14.3 GiB`** | `7 / 11 / 30` (`37.97 GiB` RAM) | `42 GiB` / `19 GiB` | **`70.77 ms`** (**RTF 0.531**) *(170-tok prefill: `7.70 s`)* | **PASS** — 162 frames, **`missed 0 ms`**, audio + H.264 WebM video clean |
 | **6** | **2GPU 12 GB + 12 GB** (`11.5 + 11.5 GiB`, x8/x8) | `--device 0 --peer 1 --max-vram 11.5 --peer-max-vram 11.5 --dense-q8 --kv int8 --threads 3` | GPU0: **`10.48 GiB`**<br>GPU1: **`10.53 GiB`** | `1 / 8 / 39` (`49.36 GiB` RAM) | `53 GiB` / `8.9 GiB` | *(6A default FP16: `13.27 GiB` on GPU0 → exceeds 12 GB!)*<br>**6B (`--dense-q8 --kv int8`): fits 12 GB with 1.5 GiB spare** | **PASS** — 70s (529 frames), `p50=522 ms / p95=524 ms` (2 ms jitter), **`missed 0 ms`**, 414-tok prefill `9.84 s` |
-| **7** | **AMD 2GPU 16 GB + 16 GB** (`2× RX 9060 XT`, `gfx1200`, ROCm/HIP, Ryzen 5 7600 + 60 GiB DDR5, P2P) | `--device 0 --peer 1 --dense-q8 --kv int8 --lm-head-int8 --reserve-gib 0.5 --threads 6` | GPU0: **`14.9 GiB`**<br>GPU1: **`15.6 GiB`** | `4 / 12 / 32` (`40.50 GiB` RAM) *(offline CLI without ref-audio at `--reserve-gib 0.3`: `5 / 12 / 31`; WebUI with ref-audio requires `0.5`)* | `45 GiB` / `14 GiB` | **`62.46 ms`** (**RTF 0.468**, CLI `--host-topk 8`)<br>**`64.61 ms`** (**RTF 0.485**, WebUI WS burst) *(no-ref CLI `--reserve-gib 0.3`: `62.09 ms` / `--host-topk 6`: `56.71 ms`)* | **PASS** — Live WebSocket voice conversation (11.2 s ref-audio upload, 3.27 s initial / 24 ms cached reconnect, 108 frames error-free) + `haru_bridge_test` (P2P + SplitGraph `max_diff=0`), `haru_m2/m3_test`, `nvfp4_avx512_parity` (`61.0 GB/s`) all PASS |
+| **7** | **AMD 2GPU 16 GB + 16 GB** (`2× RX 9060 XT`, `gfx1200`, ROCm/HIP, Ryzen 5 7600 + 60 GiB DDR5, P2P) | `--device 0 --peer 1 --dense-q8 all --kv int8 --lm-head-int8 --host-mmap on --reserve-gib 0.5 --context 32768 --threads 6` | GPU0: **`14.9 GiB`**<br>GPU1: **`15.5 GiB`** *(incl. Peer TextIOHead)* | `6 / 11 / 31` (`39.24 GiB` host) *(with `--dense-q5`: `7 / 11 / 30`, `37.97 GiB` host)* | `42.54 GiB` Max RSS (zero swap) | **`59.72 ms`** (**RTF 0.448**, Q8_0 lossless)<br>**`54.86 ms`** (**RTF 0.411**, `--dense-q5`) | **PASS** — Zero-PyTorch WebUI E2E (`47.2 s` ready, `/api/ready`, `/`, `/api/config` 200 OK) + all 6 C++ unit/parity tests (`haru_bridge_test`, `haru_m2/m3_test`, `nvfp4_avx512_parity`) PASS |
+| **8** | **AMD 1GPU 16 GB** (`1× RX 9060 XT`, `gfx1200`, ROCm/HIP, Ryzen 5 7600 + 60 GiB DDR5) | `--device 0 --peer -1 --dense-q5 --kv int8 --lm-head-int8 --reserve-gib 0.5 --context 8192 --threads 6` *(auto `direct-mmap` + `--lazy-embed`)* | GPU0: **`15.0 GiB`** | `7 / 0 / 41` (`51.89 GiB` host) *(Q8_0 lossless `--dense-q8 all`: `5 / 0 / 43`, `54.42 GiB` host)* | `53.35 GiB` Max RSS (zero swap, no `--allow-oom`) | **`63.82 ms`** (**RTF 0.479**, Q5_0 recommended)<br>**`98.07 ms`** (**RTF 0.736**, Q8_0 lossless) | **PASS** — Zero-PyTorch WebUI E2E (`44.1 s` ready, `/api/ready`, `/api/config`, WS `/api/chat` handshake OK) with pinned dense staging freeing `8.12 GiB` page cache |
 
 ---
 
