@@ -15,6 +15,7 @@ A clean **Haru-only patch set** on top of [`Niko1221/Strata`](https://github.com
 **Documentation**
 - [CLI Flags & Options](docs/CLI_OPTIONS.md) — Full WebUI, CLI, and build flag reference + recipes
 - [Verified Hardware & Benchmarks](docs/TESTED_CONFIGS.md) — 6 live-tested 1GPU / 2GPU configs (12 GB to 32 GB)
+- [Troubleshooting & Tuning](docs/TROUBLESHOOTING.md) — CUDA/RAM fixes, Tailscale buffering, silence/CFG/temperature tips
 - [Manual Build & WebRTC Guide](docs/HARU_STANDALONE.md) — Manual CMake build and optional WebRTC setup
 
 <p align="center">
@@ -133,6 +134,7 @@ For offline WAV benchmarking without Python, run `./Strata/build/strata-haru --m
 
 - **[CLI Flags & Environment Options](docs/CLI_OPTIONS.md)** — Full explanation of every WebUI, CLI, and build flag (`--kv`, `--dense-q8`, `--max-vram`, `--peer-max-vram`, `--gpu-layers`, `--allow-oom`, `--network-profile`, etc.) and configuration recipes (including 2× 12 GB GPUs and Tailscale).
 - **[Verified Hardware & Live-Call Benchmarks](docs/TESTED_CONFIGS.md)** — Real-hardware measurements across 6 verified 1GPU / 2GPU setups (PCIe Gen3 x8/x8, 32 GB, 24 GB, 24+16 GB, and 12+12 GB).
+- **[Troubleshooting & Conversation Tuning](docs/TROUBLESHOOTING.md)** — Build/RAM/OOM fixes, Tailscale dropout prevention, CFG/temperature/`eop_bias` tuning, and browser recording tips.
 - **[Manual Build & WebRTC Guide](docs/HARU_STANDALONE.md)** — Manual CMake commands, optional WebRTC setup, and CUDA smoke tests.
 - **[Repository Maintenance Rules](AGENTS.md)** — Strict EN↔JA documentation sync and CI hygiene rules.
 

@@ -47,6 +47,7 @@ jobs:
               ("README.md", "README.ja.md"),
               ("docs/CLI_OPTIONS.md", "docs/CLI_OPTIONS.ja.md"),
               ("docs/TESTED_CONFIGS.md", "docs/TESTED_CONFIGS.ja.md"),
+              ("docs/TROUBLESHOOTING.md", "docs/TROUBLESHOOTING.ja.md"),
               ("docs/HARU_STANDALONE.md", "docs/HARU_STANDALONE.ja.md"),
           ]
           for en, ja in pairs:

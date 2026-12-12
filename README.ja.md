@@ -15,6 +15,7 @@
 **ドキュメント**
 - [詳細フラグ・オプション解説](docs/CLI_OPTIONS.ja.md) — WebUI / CLI / ビルド全フラグと構成別レシピ
 - [実機検証済み構成・ベンチマーク](docs/TESTED_CONFIGS.ja.md) — 1GPU / 2GPU 全 6 構成の実測データ（12 GB〜32 GB）
+- [トラブルシューティング＆会話チューニング](docs/TROUBLESHOOTING.ja.md) — CUDA/RAM エラー、Tailscale 音切れ、無言/CFG/温度調整
 - [手動ビルド・WebRTC ガイド](docs/HARU_STANDALONE.ja.md) — 手動 CMake ビルドと WebRTC 設定
 
 <p align="center">
@@ -133,6 +134,7 @@ Python を使わずにオフライン WAV ベンチマークを実行する場�
 
 - **[詳細フラグ・環境変数リファレンス](docs/CLI_OPTIONS.ja.md)** — WebUI / CLI / ビルドスクリプトの全フラグ（`--kv`、`--dense-q8`、`--max-vram`、`--peer-max-vram`、`--gpu-layers`、`--allow-oom`、`--network-profile` 等）の詳細解説と、12GB×2・Tailscale 向けなどの構成別レシピ。
 - **[実機検証済み構成・ベンチマーク一覧](docs/TESTED_CONFIGS.ja.md)** — PCIe Gen3 x8/x8（PHB）環境での 1GPU（32GB / 24GB）・2GPU（32+32GB / 24+24GB / 24+16GB / 12+12GB）全 6 構成の実測データと会話ログ結果。
+- **[トラブルシューティング＆会話チューニング](docs/TROUBLESHOOTING.ja.md)** — CUDA/RAM/OOM 対処、Tailscale 音切れ対策、無言時の CFG / 温度 / 相づち / `eop_bias` 調整、録画負荷軽減。
 - **[手動ビルド・WebRTC ガイド](docs/HARU_STANDALONE.ja.md)** — 手動 CMake 手順、WebRTC 追加設定、CUDA スモークテスト。
 - **[リポジトリ運用・ドキュメント同期ルール（英語）](AGENTS.md)** — EN↔JA 同期・CI チェック・パッチ保守の厳格なルール。
 

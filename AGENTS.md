@@ -16,6 +16,7 @@ Every user-facing Markdown document has a strict English + Japanese pair with bi
 | `README.md` | `README.ja.md` |
 | `docs/CLI_OPTIONS.md` | `docs/CLI_OPTIONS.ja.md` |
 | `docs/TESTED_CONFIGS.md` | `docs/TESTED_CONFIGS.ja.md` |
+| `docs/TROUBLESHOOTING.md` | `docs/TROUBLESHOOTING.ja.md` |
 | `docs/HARU_STANDALONE.md` | `docs/HARU_STANDALONE.ja.md` |
 
 - Whenever any file on the left is edited, its paired `.ja.md` file on the right **MUST** be updated in the same commit (and vice versa).
