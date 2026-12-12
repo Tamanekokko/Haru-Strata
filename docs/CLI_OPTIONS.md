@@ -99,6 +99,9 @@ Exit codes follow Strata convention: `0` success / `--help`, `1` runtime failure
 | Env / Arg | Default | Description |
 | :--- | :--- | :--- |
 | `STRATA_DIR` (arg 1) | `./Strata` | Target upstream Strata checkout directory. |
+| `HARU_BACKEND` | `auto` | GPU backend selection: `auto`, `cuda`, or `hip` (AMD ROCm). |
+| `ROCM_PATH` | auto-resolved | ROCm installation root when building with `hip` (e.g. `/opt/rocm`). |
+| `HIP_ARCHS` | auto via `rocminfo` | Semicolon-separated AMD GPU target list (e.g. `gfx1200`). Incompatible iGPUs (e.g. `gfx1036`) are skipped automatically. |
 | `CUDACXX` | auto-resolved | Explicit `nvcc` path (e.g. `/usr/local/cuda-12.9/bin/nvcc` for V100 `sm_70`). |
 | `CUDA_ARCHS` | auto via `nvidia-smi` | Semicolon-separated SM list (e.g. `70`, `86`, `89`, `70;89`, `120`). |
 | `JOBS` | `nproc` | Parallel build jobs. |
@@ -138,4 +141,10 @@ python3 scripts/run_haru_webui.py \
   --model-dir ./Haru-122B-A10B-Preview-GGUF --haru-pkg ./Haru/haru \
   --device 0 --peer 1 --dense-q8 --kv int8 --lm-head-int8 \
   --network-profile internet --webrtc off
+
+# 5) AMD ROCm/HIP 2GPU 16 GB + 16 GB (e.g. 2x RX 9060 XT 16GB) + 60 GB DDR5
+python3 scripts/run_haru_webui.py \
+  --model-dir ./Haru-122B-A10B-Preview-GGUF --haru-pkg ./Haru/haru \
+  --device 0 --peer 1 --dense-q8 --kv int8 --lm-head-int8 \
+  --reserve-gib 0.3 --threads 6 --network-profile local --webrtc off
 ```

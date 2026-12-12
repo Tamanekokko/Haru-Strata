@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Clone upstream Niko1221/Strata at the tested base commit, apply patches/haru-strata.patch,
-# and build `strata-haru` (offline CLI) and `libstrata_haru_standalone.so` (zero-PyTorch C ABI).
+# and build `strata-haru` (offline CLI) and `libstrata_haru_standalone.so` (zero-PyTorch C ABI)
+# for AMD ROCm/HIP (RDNA3/RDNA4, e.g. RX 9060 XT gfx1200) or NVIDIA CUDA.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,6 +16,7 @@ Usage: $0 [STRATA_DIR]
 
 Clone upstream Niko1221/Strata (${BASE_COMMIT:0:9}), apply patches/haru-strata.patch,
 and build strata-haru (offline CLI) and libstrata_haru_standalone.so (C ABI).
+Supports both AMD ROCm/HIP (RDNA3/RDNA4 wave32) and NVIDIA CUDA backends.
 
 Arguments:
   STRATA_DIR               Target checkout directory (default: ${REPO_ROOT}/Strata)
@@ -23,6 +25,9 @@ Options:
   -h, --help               Show this help message and exit
 
 Environment variables:
+  HARU_BACKEND             Backend selection: auto (default), hip, or cuda
+  ROCM_PATH                Path to ROCm install root for HIP builds (auto-detected: ~/rocm-*/install or /opt/rocm)
+  HIP_ARCHS                Semicolon-separated AMD GCN arch list (default: auto-detected via rocminfo, e.g. gfx1200)
   CUDACXX                  Path to nvcc (e.g. /usr/local/cuda-12.9/bin/nvcc for V100)
   CUDA_ARCHS               Semicolon-separated SM list (default: auto-detected via nvidia-smi)
   JOBS                     Parallel build jobs (default: nproc)
@@ -30,8 +35,11 @@ Environment variables:
   STRATA_UPSTREAM_URL      Override upstream Strata git URL
 
 Examples:
-  # Auto-detect installed CUDA GPUs (Turing..Hopper: CUDA 12.1+/13+; Blackwell: CUDA 13.0+)
+  # Auto-detect AMD ROCm/HIP or NVIDIA CUDA GPUs
   $0
+
+  # Explicit AMD ROCm/HIP build for RX 9060 XT (gfx1200)
+  HARU_BACKEND=hip HIP_ARCHS=gfx1200 $0
 
   # V100 (sm_70) requires CUDA 12.1-12.9 (12.9 recommended; CUDA 13 removed Volta)
   CUDACXX=/usr/local/cuda-12.9/bin/nvcc CUDA_ARCHS=70 $0
@@ -88,7 +96,7 @@ else
         if [[ "${HARU_FORCE_REAPPLY:-0}" == "1" ]]; then
             echo "      Existing Strata tree has an older patch or local edits; resetting (HARU_FORCE_REAPPLY=1) ..."
             git -C "${STRATA_DIR}" reset --hard "${BASE_COMMIT}"
-            git -C "${STRATA_DIR}" clean -fd -e build
+            git -C "${STRATA_DIR}" clean -fd -e build -e build-hip
             git -C "${STRATA_DIR}" apply --check "${PATCH_FILE}"
             git -C "${STRATA_DIR}" apply --whitespace=nowarn "${PATCH_FILE}"
         else
@@ -102,11 +110,105 @@ else
     fi
 fi
 
+# ---- Backend selection: auto | hip | cuda ------------------------------------
+resolve_rocm_path() {
+    if [[ -n "${ROCM_PATH:-}" && -x "${ROCM_PATH}/lib/llvm/bin/clang++" ]]; then
+        echo "${ROCM_PATH}"
+        return 0
+    fi
+    local best=""
+    for cand in "${HOME}"/rocm-*/install /opt/rocm; do
+        if [[ -x "${cand}/lib/llvm/bin/clang++" ]]; then
+            best="${cand}"
+        fi
+    done
+    if [[ -n "${best}" ]]; then
+        echo "${best}"
+        return 0
+    fi
+    return 1
+}
+
+BACKEND="${HARU_BACKEND:-auto}"
+if [[ "${BACKEND}" == "auto" ]]; then
+    if [[ -n "${CUDACXX:-}" || -n "${CUDA_ARCHS:-}" ]]; then
+        BACKEND="cuda"
+    elif [[ -n "${HIP_ARCHS:-}" ]]; then
+        BACKEND="hip"
+    elif command -v nvcc >/dev/null 2>&1 || [[ -x /usr/local/cuda/bin/nvcc ]]; then
+        BACKEND="cuda"
+    elif resolve_rocm_path >/dev/null 2>&1; then
+        BACKEND="hip"
+    else
+        BACKEND="cuda"
+    fi
+fi
+
+if [[ "${BACKEND}" != "hip" && "${BACKEND}" != "cuda" ]]; then
+    echo "ERROR: unsupported HARU_BACKEND='${BACKEND}' (expected auto, hip, or cuda)" >&2
+    exit 2
+fi
+
+JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
+
+if [[ "${BACKEND}" == "hip" ]]; then
+    ROCM_ROOT="$(resolve_rocm_path || true)"
+    if [[ -z "${ROCM_ROOT}" ]]; then
+        echo "ERROR: ROCm toolchain not found. Set ROCM_PATH (e.g. \$HOME/rocm-10.1.0/install or /opt/rocm)." >&2
+        exit 1
+    fi
+    export ROCM_PATH="${ROCM_ROOT}"
+    export HIP_PATH="${ROCM_ROOT}"
+    export PATH="${ROCM_ROOT}/bin:${ROCM_ROOT}/lib/llvm/bin:${PATH}"
+    export LD_LIBRARY_PATH="${ROCM_ROOT}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+
+    if [[ -z "${HIP_ARCHS:-}" ]]; then
+        DETECTED_HIP=""
+        if command -v rocminfo >/dev/null 2>&1; then
+            # Prefer discrete RDNA3/RDNA4 (gfx11xx/gfx12xx), excluding unsupported/iGPU (e.g. gfx1036)
+            DETECTED_HIP="$(rocminfo 2>/dev/null | grep -oE 'gfx(110[0-3]|115[0-2]|120[01])' | sort -u | paste -sd ';' - || true)"
+            if [[ -z "${DETECTED_HIP}" ]]; then
+                DETECTED_HIP="$(rocminfo 2>/dev/null | grep -oE 'gfx103[0-4]' | sort -u | paste -sd ';' - || true)"
+            fi
+        fi
+        HIP_ARCHS="${DETECTED_HIP:-gfx1200}"
+    fi
+
+    BUILD_DIR="${STRATA_DIR}/build"
+    if [[ -f "${BUILD_DIR}/CMakeCache.txt" ]] && grep -q '^STRATA_ENABLE_CUDA:BOOL=ON' "${BUILD_DIR}/CMakeCache.txt"; then
+        echo "NOTE: Switching existing CUDA build cache in ${BUILD_DIR} to HIP; clearing CMakeCache." >&2
+        rm -rf "${BUILD_DIR}/CMakeCache.txt" "${BUILD_DIR}/CMakeFiles"
+    fi
+
+    echo "[3/4] Configuring CMake for AMD ROCm/HIP (HIP_ARCHS=${HIP_ARCHS}, ROCM_PATH=${ROCM_ROOT}) ..."
+    cmake -S "${STRATA_DIR}/engine" -B "${BUILD_DIR}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DSTRATA_ENABLE_HIP=ON \
+        -DSTRATA_PORTABLE=OFF \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DCMAKE_HIP_ARCHITECTURES="${HIP_ARCHS}" \
+        -DCMAKE_PREFIX_PATH="${ROCM_ROOT}" \
+        -DCMAKE_HIP_PLATFORM=amd \
+        -DCMAKE_HIP_COMPILER="${ROCM_ROOT}/lib/llvm/bin/clang++" \
+        -DCMAKE_HIP_FLAGS="--rocm-path=${ROCM_ROOT} -isystem ${ROCM_ROOT}/include"
+
+    echo "[4/4] Building strata-haru and strata_haru_standalone (-j${JOBS}) ..."
+    cmake --build "${BUILD_DIR}" \
+        --target strata-haru strata_haru_standalone \
+        -j"${JOBS}"
+
+    echo ""
+    echo "Build complete (AMD ROCm/HIP ${HIP_ARCHS}):"
+    echo "  Offline CLI          : ${BUILD_DIR}/strata-haru"
+    echo "  Zero-PyTorch C ABI   : ${BUILD_DIR}/libstrata_haru_standalone.so"
+    exit 0
+fi
+
+# ---- NVIDIA CUDA build path (preserved for upstream/CI compatibility) --------
 nvcc_release() {
     "$1" --version 2>/dev/null | grep -oE 'release [0-9]+\.[0-9]+' | awk '{print $2}' || true
 }
 
-# Resolve nvcc respecting CUDACXX -> CUDA_HOME/CUDA_PATH -> PATH -> /usr/local/cuda/bin/nvcc
 if [[ -z "${CUDACXX:-}" ]]; then
     if [[ -n "${CUDA_HOME:-}" && -x "${CUDA_HOME}/bin/nvcc" ]]; then
         export CUDACXX="${CUDA_HOME}/bin/nvcc"
@@ -114,8 +216,6 @@ if [[ -z "${CUDACXX:-}" ]]; then
         export CUDACXX="${CUDA_PATH}/bin/nvcc"
     elif command -v nvcc >/dev/null 2>&1; then
         CUDACXX="$(command -v nvcc)"
-        # A distro nvcc on PATH (e.g. Ubuntu's /usr/bin/nvcc 12.0) can shadow a newer /usr/local/cuda toolkit, and
-        # CUDA 12.0 fails on upstream Strata's iq_kernels.cu ("incomplete type is not allowed"): take the newer one.
         if [[ -x /usr/local/cuda/bin/nvcc && "$(readlink -f "${CUDACXX}")" != "$(readlink -f /usr/local/cuda/bin/nvcc)" ]]; then
             V_PATH="$(nvcc_release "${CUDACXX}")"
             V_LOCAL="$(nvcc_release /usr/local/cuda/bin/nvcc)"
@@ -140,7 +240,6 @@ if [[ -n "${CUDACXX:-}" ]]; then
     export PATH="${NVCC_DIR}:${PATH}"
 fi
 
-# Detect CUDA version for safe fallback architecture list
 CUDA_MAJOR=12
 CUDA_MINOR=0
 NVCC_VER=""
@@ -152,13 +251,11 @@ if [[ -n "${CUDACXX:-}" && -x "${CUDACXX}" ]]; then
     fi
 fi
 
-# Reject CUDA < 12.1 (e.g. CUDA 12.0) early
 if [[ -n "${NVCC_VER:-}" ]] && (( CUDA_MAJOR < 12 || (CUDA_MAJOR == 12 && CUDA_MINOR == 0) )); then
     echo "ERROR: CUDA ${NVCC_VER} (${CUDACXX}) is not supported (CUDA 12.0 fails on upstream iq_kernels.cu). Use CUDA 12.1-12.9 (12.9 recommended for V100) or CUDA 13.0+ (for Blackwell sm_120). Set CUDACXX to select another toolkit." >&2
     exit 1
 fi
 
-# Auto-detect all unique installed GPU SM architectures unless CUDA_ARCHS is explicitly set
 if [[ -z "${CUDA_ARCHS:-}" ]]; then
     DETECTED=""
     if command -v nvidia-smi >/dev/null 2>&1; then
@@ -173,7 +270,6 @@ if [[ -z "${CUDA_ARCHS:-}" ]]; then
     fi
 fi
 
-# Inspect CUDA_ARCHS for Volta (sm_70) and Blackwell (sm_120)
 HAS_SM70=0
 HAS_SM120=0
 IFS=';' read -ra _ARCH_LIST <<< "${CUDA_ARCHS}"
@@ -194,7 +290,6 @@ if (( HAS_SM120 == 1 )) && [[ -n "${NVCC_VER:-}" ]] && (( CUDA_MAJOR < 13 )); th
     echo "WARNING: CUDA_ARCHS (${CUDA_ARCHS}) includes Blackwell sm_120 with CUDA ${NVCC_VER}. CUDA 13.0+ is strongly recommended for sm_120 (enables strata_pf_fp4 and avoids CUDA 12.8 long-prompt instability)." >&2
 fi
 
-# Clear stale CMakeCache if CMAKE_CUDA_COMPILER differs from resolved CUDACXX
 if [[ -n "${CUDACXX:-}" && -f "${STRATA_DIR}/build/CMakeCache.txt" ]]; then
     CACHED_CUDA="$(grep -m1 '^CMAKE_CUDA_COMPILER:FILEPATH=' "${STRATA_DIR}/build/CMakeCache.txt" | cut -d= -f2- || true)"
     if [[ -n "${CACHED_CUDA}" && "$(readlink -f "${CACHED_CUDA}" 2>/dev/null || echo "${CACHED_CUDA}")" != "$(readlink -f "${CUDACXX}" 2>/dev/null || echo "${CUDACXX}")" ]]; then
@@ -203,7 +298,6 @@ if [[ -n "${CUDACXX:-}" && -f "${STRATA_DIR}/build/CMakeCache.txt" ]]; then
     fi
 fi
 
-# Clear stale CMakeCache on STRATA_EXPERIMENTAL_SM60 mismatch
 if [[ -f "${STRATA_DIR}/build/CMakeCache.txt" ]]; then
     CACHED_SM60="$(grep -m1 '^STRATA_EXPERIMENTAL_SM60:BOOL=' "${STRATA_DIR}/build/CMakeCache.txt" | cut -d= -f2- || true)"
     if { (( HAS_SM70 == 1 )) && [[ "${CACHED_SM60}" == "OFF" ]]; } || { (( HAS_SM70 == 0 )) && [[ "${CACHED_SM60}" == "ON" ]]; }; then
@@ -219,7 +313,6 @@ cmake -S "${STRATA_DIR}/engine" -B "${STRATA_DIR}/build" \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}"
 
-JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 echo "[4/4] Building strata-haru and strata_haru_standalone (-j${JOBS}) ..."
 cmake --build "${STRATA_DIR}/build" \
     --target strata-haru strata_haru_standalone \

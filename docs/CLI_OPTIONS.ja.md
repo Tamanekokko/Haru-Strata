@@ -99,6 +99,9 @@
 | 環境変数・引数 | 既定値 | 説明 |
 | :--- | :--- | :--- |
 | `STRATA_DIR`（第 1 引数） | `./Strata` | 上流 Strata のチェックアウト先ディレクトリ。 |
+| `HARU_BACKEND` | `auto` | GPU バックエンド選択：`auto`、`cuda`、または `hip`（AMD ROCm）。 |
+| `ROCM_PATH` | 自動解決 | `hip` ビルド時の ROCm インストールパス（例: `/opt/rocm`）。 |
+| `HIP_ARCHS` | `rocminfo` 自動検出 | `;` 区切りの AMD GPU ターゲット指定（例: `gfx1200`）。非互換 iGPU（例: `gfx1036`）は自動除外。 |
 | `CUDACXX` | 自動解決 | `nvcc` のパス指定（V100 `sm_70` では `/usr/local/cuda-12.9/bin/nvcc` を指定）。 |
 | `CUDA_ARCHS` | `nvidia-smi` 自動検出 | `;` 区切りの SM 指定（例: `70`, `86`, `89`, `70;89`, `120`）。 |
 | `JOBS` | `nproc` | 並列ビルド数。 |
@@ -138,4 +141,10 @@ python3 scripts/run_haru_webui.py \
   --model-dir ./Haru-122B-A10B-Preview-GGUF --haru-pkg ./Haru/haru \
   --device 0 --peer 1 --dense-q8 --kv int8 --lm-head-int8 \
   --network-profile internet --webrtc off
+
+# 5) AMD ROCm/HIP 2GPU 16 GB + 16 GB（例: RX 9060 XT 16GB × 2）+ 60 GB DDR5
+python3 scripts/run_haru_webui.py \
+  --model-dir ./Haru-122B-A10B-Preview-GGUF --haru-pkg ./Haru/haru \
+  --device 0 --peer 1 --dense-q8 --kv int8 --lm-head-int8 \
+  --reserve-gib 0.3 --threads 6 --network-profile local --webrtc off
 ```

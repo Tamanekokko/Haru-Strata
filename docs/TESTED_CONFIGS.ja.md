@@ -2,7 +2,7 @@
 
 [English](TESTED_CONFIGS.md) | 日本語 · [README に戻る](../README.ja.md) · [詳細フラグ解説](CLI_OPTIONS.ja.md)
 
-以下の全 6 構成は、実機上で **`Haru-122B-A10B-Preview-GGUF`（`NVFP4`、`--context 32768`、`--lm-head-int8`）** を起動し、**Tailscale HTTPS 経由の実際の双方向 WebSocket 音声会話**（`--network-profile internet --webrtc off`）まで通しで確認した記録です。
+以下の全 7 構成は、実機上で **`Haru-122B-A10B-Preview-GGUF`（`NVFP4`、`--context 32768`、`--lm-head-int8`）** を起動して検証した記録です（NVIDIA CUDA 6 構成は Tailscale HTTPS 経由のライブ WebSocket 音声会話まで完走、AMD ROCm/HIP デュアル RDNA4 構成はオフライン CLI 実測・ユニット／パリティテスト・Zero-PyTorch WebUI 起動まで検証済み）。
 
 Haru のリアルタイム動作基準は **`133.33 ms/frame`**（`7.5 Hz`、`RTF < 1.0`）です。
 
@@ -24,9 +24,9 @@ Haru のリアルタイム動作基準は **`133.33 ms/frame`**（`7.5 Hz`、`RT
 
 ---
 
-## 検証済み構成一覧（6 / 6 ライブ通話 PASS）
+## 検証済み構成一覧（7 / 7 PASS）
 
-| # | 対象構成 | 主な起動フラグ | 実使用 VRAM (`nvidia-smi`) | 層分割（GPU0 / GPU1 / RAM アリーナ） | RAM 使用 / 空き | CLI デコード速度 (`ms/frame` / RTF) | ライブ WebUI 通話結果（Tailscale 経由） |
+| # | 対象構成 | 主な起動フラグ | 実使用 VRAM | 層分割（GPU0 / GPU1 / RAM アリーナ） | RAM 使用 / 空き | CLI デコード速度 (`ms/frame` / RTF) | WebUI / 検証結果 |
 | :-: | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **1** | **1GPU 32 GB**（フル） | `--device 0 --peer -1 --threads 3 --kv fp16` | GPU0: `31.1 GiB` | `14 / 0 / 34`（RAM `43.03 GiB`） | `47 GiB` / `15 GiB` | `71.93 ms`（**RTF 0.539**）※`--kv int8`: `66.39 ms` / RTF 0.498 | **PASS** — **4 分 20 秒**（1,959 フレーム）、`p50=412 ms`、**欠落 `0 ms`** |
 | **2** | **1GPU 24 GB**（`23.0 GiB` 上限） | `--device 0 --peer -1 --max-vram 23 --threads 3 --kv fp16` | GPU0: **`22.2 GiB`** | `7 / 0 / 41`（RAM `51.89 GiB`） | `55 GiB` / `6.8 GiB` | `86.87 ms`（**RTF 0.652**）※170 tok prefill: `6.66 s` | **PASS** — **13 分 25 秒**（6,046 フレーム）、`p50=412 ms / p95=415 ms`、後半 10 分以上欠落増加ゼロ |
@@ -34,6 +34,7 @@ Haru のリアルタイム動作基準は **`133.33 ms/frame`**（`7.5 Hz`、`RT
 | **4** | **2GPU 24 GB + 24 GB**（`23 + 23 GiB`・x8/x8） | `--device 0 --peer 1 --max-vram 23 --peer-max-vram 23 --threads 3` | GPU0: **`22.2 GiB`**<br>GPU1: **`21.9 GiB`** | `7 / 17 / 24`（RAM `30.38 GiB`） | `35 GiB` / `27 GiB` | **`61.64 ms`**（**RTF 0.462**）※170 tok prefill: `6.31 s` | **PASS** — 快適なリアルタイム会話＋WebM 録画確認 |
 | **5** | **2GPU 24 GB + 16 GB**（`23 + 15.5 GiB`・x8/x8） | `--device 0 --peer 1 --max-vram 23 --peer-max-vram 15.5 --threads 3` | GPU0: **`22.2 GiB`**<br>GPU1: **`14.3 GiB`** | `7 / 11 / 30`（RAM `37.97 GiB`） | `42 GiB` / `19 GiB` | **`70.77 ms`**（**RTF 0.531**）※170 tok prefill: `7.70 s` | **PASS** — 162 フレーム、**欠落 `0 ms`**、音声＋H.264 WebM 動画ともに良好 |
 | **6** | **2GPU 12 GB + 12 GB**（`11.5 + 11.5 GiB`・x8/x8） | `--device 0 --peer 1 --max-vram 11.5 --peer-max-vram 11.5 --dense-q8 --kv int8 --threads 3` | GPU0: **`10.48 GiB`**<br>GPU1: **`10.53 GiB`** | `1 / 8 / 39`（RAM `49.36 GiB`） | `53 GiB` / `8.9 GiB` | ※6A 既定 FP16 は GPU0 が `13.27 GiB` で 12 GB 超過<br>**6B（`--dense-q8 --kv int8`）で両 GPU 10.5 GiB に収容** | **PASS** — 70 秒（529 フレーム）、`p50=522 ms / p95=524 ms`（ジッタ 2 ms）、**欠落 `0 ms`**、414 tok prefill `9.84 s` |
+| **7** | **AMD 2GPU 16 GB + 16 GB**（`RX 9060 XT × 2`, `gfx1200`, ROCm/HIP, Ryzen 5 7600 + 60 GiB DDR5, P2P） | `--device 0 --peer 1 --dense-q8 --kv int8 --lm-head-int8 --reserve-gib 0.3 --threads 6` | GPU0: **`~15.5 GiB`**<br>GPU1: **`~15.2 GiB`** | `5 / 12 / 31`（RAM `39.24 GiB`）※既定 `--reserve-gib 0.5`: `4 / 12 / 32` | `~44 GiB` / `~16 GiB` | **`62.09 ms`**（**RTF 0.466**, `--host-topk 8`）<br>**`56.71 ms`**（**RTF 0.425**, `--host-topk 6`）※既定 reserve 0.5: `62.46 ms` / RTF 0.468 | **PASS** — Zero-PyTorch WebUI HTTP/API 応答＋`haru_bridge_test`（P2P + SplitGraph `max_diff=0`）・`haru_m2/m3_test`・`nvfp4_avx512_parity`（`61.0 GB/s`）全 PASS |
 
 ---
 

@@ -38,7 +38,9 @@ def _default_lib_path() -> str:
     repo_root = Path(__file__).resolve().parent.parent
     for rel in (
         "Strata/build/libstrata_haru_standalone.so",
+        "Strata/build-hip/libstrata_haru_standalone.so",
         "build/libstrata_haru_standalone.so",
+        "build-hip/libstrata_haru_standalone.so",
         "engine/build/libstrata_haru_standalone.so",
     ):
         p = repo_root / rel
@@ -106,9 +108,37 @@ logger = logging.getLogger("haru.oss_webui")
 FRAME_SAMPLES = 3200
 
 
+def _preload_rocm_libs() -> None:
+    """Preload ROCm/HIP shared libraries if not already on LD_LIBRARY_PATH."""
+    candidates = []
+    for env_key in ("ROCM_PATH", "HIP_PATH"):
+        v = os.environ.get(env_key)
+        if v:
+            candidates.append(Path(v) / "lib")
+    home = Path.home()
+    for p in sorted(home.glob("rocm-*/install/lib"), reverse=True):
+        candidates.append(p)
+    candidates.append(Path("/opt/rocm/lib"))
+    for lib_dir in candidates:
+        if not (lib_dir / "libamdhip64.so").is_file():
+            continue
+        for soname in ("libamdhip64.so", "librocblas.so", "libhipblaslt.so", "libhipblas.so"):
+            so = lib_dir / soname
+            if so.is_file():
+                try:
+                    ctypes.CDLL(str(so), mode=ctypes.RTLD_GLOBAL)
+                except OSError:
+                    pass
+        break
+
+
 class _StandaloneLib:
     def __init__(self, path: str):
-        lib = ctypes.CDLL(path)
+        try:
+            lib = ctypes.CDLL(path)
+        except OSError:
+            _preload_rocm_libs()
+            lib = ctypes.CDLL(path)
         lib.strata_haru_standalone_create.argtypes = [
             ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int,
             ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double,

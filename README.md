@@ -2,20 +2,20 @@
 
 [![CI](https://github.com/kuraneko1/Haru-Strata/actions/workflows/ci.yml/badge.svg)](https://github.com/kuraneko1/Haru-Strata/actions/workflows/ci.yml)
 [![Model: Haru-122B GGUF](https://img.shields.io/badge/%F0%9F%A4%97%20Model-Haru--122B--GGUF-yellow)](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF)
-![Platform: Linux + NVIDIA CUDA](https://img.shields.io/badge/Platform-Linux%20%2B%20NVIDIA%20CUDA%20Only-76B900)
+![Platform: Linux + NVIDIA CUDA / AMD ROCm](https://img.shields.io/badge/Platform-Linux%20%2B%20CUDA%20%2F%20ROCm-76B900)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 English | [日本語](README.ja.md)
 
-A clean **Haru-only patch set** on top of [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) enabling **zero-PyTorch C++20/CUDA** real-time full-duplex speech inference for [`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) ([`Haru-122B-A10B-Preview-GGUF`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF)).
+A clean **Haru-only patch set** on top of [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) enabling **zero-PyTorch C++20/CUDA/HIP** real-time full-duplex speech inference for [`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) ([`Haru-122B-A10B-Preview-GGUF`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF)).
 
 > [!NOTE]
-> - **Platform**: **Linux + NVIDIA CUDA GPU only** (V100 `sm_70` – Blackwell `sm_120`, 1GPU & 2GPU, `NVFP4` officially supported). Windows, macOS, and AMD GPUs are not supported.
+> - **Platform**: **Linux + NVIDIA CUDA** (V100 `sm_70` – Blackwell `sm_120`, 1GPU & 2GPU) and **Linux + AMD ROCm/HIP** (verified on 2× Radeon RX 9060 XT 16GB RDNA4 `gfx1200`, native P2P, `NVFP4` officially supported). Windows and macOS are not supported.
 > - **Unofficial Community Patch**: Independent project not affiliated with `Niko1221`, `higurashi-ai`, Alibaba Cloud, Microsoft, or Kyutai. See [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 **Documentation**
 - [CLI Flags & Options](docs/CLI_OPTIONS.md) — Full WebUI, CLI, and build flag reference + recipes
-- [Verified Hardware & Benchmarks](docs/TESTED_CONFIGS.md) — 6 live-tested 1GPU / 2GPU configs (12 GB to 32 GB)
+- [Verified Hardware & Benchmarks](docs/TESTED_CONFIGS.md) — 7 live-tested 1GPU / 2GPU configs (CUDA 12–32 GB & AMD ROCm 16+16 GB)
 - [Troubleshooting & Tuning](docs/TROUBLESHOOTING.md) — CUDA/RAM fixes, Tailscale buffering, silence/CFG/temperature tips
 - [Manual Build & WebRTC Guide](docs/HARU_STANDALONE.md) — Manual CMake build and optional WebRTC setup
 
@@ -27,8 +27,8 @@ A clean **Haru-only patch set** on top of [`Niko1221/Strata`](https://github.com
 
 | Feature | `vLLM-Omni` (`haru_vllm`) | `haru_llama` (Official) | `speech.cpp` | **`Haru-Strata` (This Repo)** |
 | :--- | :--- | :--- | :--- | :--- |
-| **Zero PyTorch / Runtime** | No | No (Audio/LM head in PyTorch) | Yes (ggml C++) | **Zero PyTorch (CLI/C ABI: Pure C++20/CUDA; WebUI: Python)** |
-| **Native NVIDIA CUDA Kernels + CUDA Graphs** | Yes | LM only (`llama.cpp`) | No (Vulkan / Metal / CPU) | **Yes (CUDA only, `sm_70`..`sm_120`)** |
+| **Zero PyTorch / Runtime** | No | No (Audio/LM head in PyTorch) | Yes (ggml C++) | **Zero PyTorch (CLI/C ABI: Pure C++20/CUDA/HIP; WebUI: Python)** |
+| **Native GPU Kernels + CUDA/HIP Graphs** | Yes | LM only (`llama.cpp`) | No (Vulkan / Metal / CPU) | **Yes (CUDA `sm_70`..`sm_120` & AMD ROCm/HIP RDNA4 `gfx1200`)** |
 | **Runs Official GGUF Directly (No Re-conversion)** | No (HF safetensors) | Yes | No (80 GB custom GGUF) | **Yes (`NVFP4` officially supported)** |
 | **Single-GPU Hybrid GPU Streaming Prefill** | N/A (Full GPU only) | No (CPU prefill for host layers) | Vulkan hybrid | **Yes (Double-buffered H2D + GPU MoE)** |
 | **Non-P2P Dual-GPU Layer-Split** | TP requires NVLink/P2P | No (single GPU) | No | **Yes (Host-staged `cudaMemcpyPeerAsync`)** |
@@ -64,10 +64,13 @@ cd Haru-Strata
 ./scripts/apply_and_build.sh
 ```
 
-**CUDA requirements (CUDA only, 1GPU & 2GPU):**
-- **V100 (`sm_70`)**: CUDA 12.1–12.9 (**12.9 recommended**; CUDA 13 removed Volta support). Pass `CUDACXX=/usr/local/cuda-12.9/bin/nvcc ./scripts/apply_and_build.sh`.
-- **Turing–Hopper (`sm_75`..`sm_90`)**: CUDA 12.1+ or CUDA 13.0+.
-- **Blackwell (`sm_120`, RTX 5090 / RTX PRO 6000)**: **CUDA 13.0+** (strongly recommended to enable `strata_pf_fp4` FP4 kernels and avoid CUDA 12.8 long-prompt instability).
+**GPU toolchain requirements (1GPU & 2GPU):**
+- **NVIDIA CUDA**:
+  - **V100 (`sm_70`)**: CUDA 12.1–12.9 (**12.9 recommended**; CUDA 13 removed Volta support). Pass `CUDACXX=/usr/local/cuda-12.9/bin/nvcc ./scripts/apply_and_build.sh`.
+  - **Turing–Hopper (`sm_75`..`sm_90`)**: CUDA 12.1+ or CUDA 13.0+.
+  - **Blackwell (`sm_120`, RTX 5090 / RTX PRO 6000)**: **CUDA 13.0+** (strongly recommended to enable `strata_pf_fp4` FP4 kernels and avoid CUDA 12.8 long-prompt instability).
+- **AMD ROCm/HIP**:
+  - **RDNA4 (`gfx1200`, e.g. 2× Radeon RX 9060 XT 16GB)**: Auto-detected by `./scripts/apply_and_build.sh` when ROCm is present (or force with `HARU_BACKEND=hip ROCM_PATH=/opt/rocm HIP_ARCHS=gfx1200 ./scripts/apply_and_build.sh`). Incompatible iGPUs (e.g. `gfx1036`) are automatically filtered out.
 
 Run `./scripts/apply_and_build.sh --help` for build options, or see the [Build guide](docs/HARU_STANDALONE.md).
 

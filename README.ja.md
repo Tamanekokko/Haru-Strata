@@ -2,20 +2,20 @@
 
 [![CI](https://github.com/kuraneko1/Haru-Strata/actions/workflows/ci.yml/badge.svg)](https://github.com/kuraneko1/Haru-Strata/actions/workflows/ci.yml)
 [![Model: Haru-122B GGUF](https://img.shields.io/badge/%F0%9F%A4%97%20Model-Haru--122B--GGUF-yellow)](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF)
-![Platform: Linux + NVIDIA CUDA](https://img.shields.io/badge/Platform-Linux%20%2B%20NVIDIA%20CUDA%20Only-76B900)
+![Platform: Linux + NVIDIA CUDA / AMD ROCm](https://img.shields.io/badge/Platform-Linux%20%2B%20CUDA%20%2F%20ROCm-76B900)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [English](README.md) | 日本語
 
-上流 [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) に対するクリーンな **Haru 専用パッチセット** です。[`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) ([`Haru-122B-A10B-Preview-GGUF`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF)) のリアルタイム全二重音声対話を **PyTorch 不要の C++20/CUDA** で実行できます。
+上流 [`Niko1221/Strata`](https://github.com/Niko1221/Strata) (`v0.2.19` / `c6f6427d9`) に対するクリーンな **Haru 専用パッチセット** です。[`higurashi-ai/Haru`](https://github.com/higurashi-ai/Haru) ([`Haru-122B-A10B-Preview-GGUF`](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview-GGUF)) のリアルタイム全二重音声対話を **PyTorch 不要の C++20/CUDA/HIP** で実行できます。
 
 > [!NOTE]
-> - **動作環境**: **Linux + NVIDIA CUDA GPU 専用**（V100 `sm_70` 〜 Blackwell `sm_120`、1GPU・2GPU 対応、`NVFP4` 公式サポート）。Windows・macOS・AMD GPU は非対応です。
+> - **動作環境**: **Linux + NVIDIA CUDA**（V100 `sm_70` 〜 Blackwell `sm_120`、1GPU・2GPU 対応）および **Linux + AMD ROCm/HIP**（Radeon RX 9060 XT 16GB × 2 RDNA4 `gfx1200`・ネイティブ P2P 実機検証済み、`NVFP4` 公式サポート）。Windows・macOS は非対応です。
 > - **非公式コミュニティパッチ**: 独立プロジェクトであり、`Niko1221`、`higurashi-ai`、Alibaba Cloud、Microsoft、Kyutai とは無関係です。詳細は [`LICENSE`](LICENSE)・[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) を参照してください。
 
 **ドキュメント**
 - [詳細フラグ・オプション解説](docs/CLI_OPTIONS.ja.md) — WebUI / CLI / ビルド全フラグと構成別レシピ
-- [実機検証済み構成・ベンチマーク](docs/TESTED_CONFIGS.ja.md) — 1GPU / 2GPU 全 6 構成の実測データ（12 GB〜32 GB）
+- [実機検証済み構成・ベンチマーク](docs/TESTED_CONFIGS.ja.md) — 1GPU / 2GPU 全 7 構成の実測データ（CUDA 12–32 GB・AMD ROCm 16+16 GB）
 - [トラブルシューティング＆会話チューニング](docs/TROUBLESHOOTING.ja.md) — CUDA/RAM エラー、Tailscale 音切れ、無言/CFG/温度調整
 - [手動ビルド・WebRTC ガイド](docs/HARU_STANDALONE.ja.md) — 手動 CMake ビルドと WebRTC 設定
 
@@ -27,8 +27,8 @@
 
 | 機能 | `vLLM-Omni` (`haru_vllm`) | `haru_llama`（公式） | `speech.cpp` | **`Haru-Strata`（本リポジトリ）** |
 | :--- | :--- | :--- | :--- | :--- |
-| **Zero PyTorch / ランタイム** | 非対応 | 非対応（音声・LM head は PyTorch） | 対応（ggml C++） | **Zero PyTorch（CLI/C ABI: 純 C++20/CUDA、WebUI: Python）** |
-| **ネイティブ NVIDIA CUDA カーネル + CUDA Graph** | 対応 | LM のみ（`llama.cpp`） | 非対応（Vulkan / Metal / CPU） | **対応（CUDA 専用、`sm_70`..`sm_120`）** |
+| **Zero PyTorch / ランタイム** | 非対応 | 非対応（音声・LM head は PyTorch） | 対応（ggml C++） | **Zero PyTorch（CLI/C ABI: 純 C++20/CUDA/HIP、WebUI: Python）** |
+| **ネイティブ GPU カーネル + CUDA/HIP Graph** | 対応 | LM のみ（`llama.cpp`） | 非対応（Vulkan / Metal / CPU） | **対応（CUDA `sm_70`..`sm_120` ＆ AMD ROCm/HIP RDNA4 `gfx1200`）** |
 | **公式 GGUF の直接読み込み（再変換不要）** | 非対応（HF safetensors） | 対応 | 非対応（80 GB 独自 GGUF） | **対応（`NVFP4` 公式サポート）** |
 | **単一 GPU ハイブリッド・ストリーミング Prefill** | 対象外（全層 GPU 前提） | 非対応（ホスト層は CPU prefill） | Vulkan ハイブリッド | **対応（ダブルバッファ H2D + GPU MoE）** |
 | **非 P2P デュアル GPU レイヤ分割** | TP は NVLink/P2P 必須 | 非対応（単一 GPU） | 非対応 | **対応（ホスト経由 `cudaMemcpyPeerAsync`）** |
@@ -64,10 +64,13 @@ cd Haru-Strata
 ./scripts/apply_and_build.sh
 ```
 
-**CUDA 要件（CUDA 専用、1GPU & 2GPU 対応）:**
-- **V100 (`sm_70`)**: CUDA 12.1–12.9（**12.9 推奨**。CUDA 13 では Volta サポートが削除されています）。`CUDACXX=/usr/local/cuda-12.9/bin/nvcc ./scripts/apply_and_build.sh` でビルドしてください。
-- **Turing〜Hopper (`sm_75`..`sm_90`)**: CUDA 12.1+ または CUDA 13.0+。
-- **Blackwell (`sm_120`, RTX 5090 / RTX PRO 6000)**: **CUDA 13.0+**（Blackwell 向け `strata_pf_fp4` FP4 カーネルを有効化し、CUDA 12.8 の長プロンプト不安定性を避けるため強く推奨）。
+**GPU ツールチェーン要件（1GPU & 2GPU 対応）:**
+- **NVIDIA CUDA**:
+  - **V100 (`sm_70`)**: CUDA 12.1–12.9（**12.9 推奨**。CUDA 13 では Volta サポートが削除されています）。`CUDACXX=/usr/local/cuda-12.9/bin/nvcc ./scripts/apply_and_build.sh` でビルドしてください。
+  - **Turing〜Hopper (`sm_75`..`sm_90`)**: CUDA 12.1+ または CUDA 13.0+。
+  - **Blackwell (`sm_120`, RTX 5090 / RTX PRO 6000)**: **CUDA 13.0+**（Blackwell 向け `strata_pf_fp4` FP4 カーネルを有効化し、CUDA 12.8 の長プロンプト不安定性を避けるため強く推奨）。
+- **AMD ROCm/HIP**:
+  - **RDNA4 (`gfx1200`、例: Radeon RX 9060 XT 16GB × 2)**: ROCm 環境では `./scripts/apply_and_build.sh` が自動検出します（明示指定時は `HARU_BACKEND=hip ROCM_PATH=/opt/rocm HIP_ARCHS=gfx1200 ./scripts/apply_and_build.sh`）。非互換 iGPU（例: `gfx1036`）は自動除外されます。
 
 ビルドオプションの詳細は `./scripts/apply_and_build.sh --help`、手動ビルド手順は [手動ビルドガイド](docs/HARU_STANDALONE.ja.md) を参照してください。
 
