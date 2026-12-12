@@ -55,7 +55,10 @@ Haru は **7.5 フレーム/秒**（`133.33 ms/フレーム`、24 kHz / 3,200 �
 
 ## クイックスタート
 
-### 1. 上流 Strata にパッチを当ててビルド
+### 1. ビルド済みバイナリを取得、またはソースからビルド
+
+- **ビルド済み Linux x86_64 CUDA バイナリ**: **[GitHub Releases](https://github.com/kuraneko1/Haru-Strata/releases)** から GPU 世代別アーカイブ（`sm_70` V100 / `sm_75`〜`sm_86` / `sm_89`〜`sm_90` / `sm_120` Blackwell）をダウンロードして展開するだけで使えます（同梱の `scripts/run_haru_webui.py` が `./lib/libstrata_haru_standalone.so` を自動検出します）。
+- **ソースからビルドする場合**:
 
 ```bash
 git clone https://github.com/kuraneko1/Haru-Strata.git

@@ -55,7 +55,10 @@ Haru runs at **7.5 frames/s** (`133.33 ms/frame`, 3,200 samples @ 24 kHz). The p
 
 ## Quickstart
 
-### 1. Patch and build on top of upstream Strata
+### 1. Download prebuilt binaries OR build from source
+
+- **Prebuilt Linux x86_64 CUDA binaries**: Download the tarball for your GPU generation (`sm_70` V100 / `sm_75`–`sm_86` / `sm_89`–`sm_90` / `sm_120` Blackwell) from **[GitHub Releases](https://github.com/kuraneko1/Haru-Strata/releases)** (unpacked `scripts/run_haru_webui.py` auto-detects `./lib/libstrata_haru_standalone.so`).
+- **Build from source** on top of upstream Strata:
 
 ```bash
 git clone https://github.com/kuraneko1/Haru-Strata.git
