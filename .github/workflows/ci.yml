@@ -34,7 +34,7 @@ jobs:
             exit 1
           fi
           # Ensure no private hostnames or local /home paths leak into tracked files
-          if git grep -nE 'tail[a-z0-9]+\.ts\.net|/home/ryu/' -- . ':!.github/workflows/ci.yml'; then
+          if git grep -nE 'tail[a-z0-9]+\.ts\.net|/home/[a-zA-Z0-9._-]+/' -- . ':!.github/workflows/ci.yml'; then
             echo "ERROR: Private hostname or local home path found in tracked files!" >&2
             exit 1
           fi
